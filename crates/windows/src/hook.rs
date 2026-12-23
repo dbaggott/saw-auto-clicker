@@ -76,7 +76,13 @@ impl Observer {
             Direction::Down
         };
         let key = VIRTUAL_KEY(info.vkCode as u16);
-        match watched.sees(key, direction)? {
+        let scan = ScanCode {
+            code: info.scanCode as u16,
+            // The hook marks Right Shift extended, but the messages and raw
+            // input of a real press don't.
+            extended: info.flags.contains(LLKHF_EXTENDED) && key != VK_RSHIFT,
+        };
+        match watched.sees(key, scan, self.scan.get(), direction)? {
             Seen::ModifierUp { twin } => {
                 if !held(twin) {
                     self.gate.interrupt(Button::Key);
@@ -88,12 +94,7 @@ impl Observer {
                 let pressed = (source, direction) == (Source::Physical, Direction::Down);
                 let interrupted = pressed && !watched.modifiers_held();
                 if pressed {
-                    self.scan.set(ScanCode {
-                        code: info.scanCode as u16,
-                        // The hook marks Right Shift extended, but the
-                        // messages and raw input of a real press don't.
-                        extended: info.flags.contains(LLKHF_EXTENDED) && key != VK_RSHIFT,
-                    });
+                    self.scan.set(scan);
                 }
                 let verdict = self.observe(ButtonEvent {
                     button: Button::Key,

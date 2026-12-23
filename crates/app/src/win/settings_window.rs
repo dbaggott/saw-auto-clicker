@@ -438,14 +438,18 @@ impl Window<'_> {
             let before = d.hotkey;
             ui.horizontal(|ui| {
                 let mut key: Option<Key> = d.hotkey.map(|h| h.key);
-                let m = &mut self.modifiers;
+                let mut m = self.modifiers;
                 let held = d.buttons.key().map(|held| held.key);
-                // What a newly chosen key starts with has to be usable.
-                if let (None, Some(held)) = (key, held) {
-                    *m = m.without(held);
+                // A newly chosen key can't start with the key to hold, and
+                // Shift in its place keeps clear of shortcuts like Alt+F4.
+                if let (None, Some(held)) = (key, held)
+                    && m.include(held)
+                {
+                    m.shift = true;
+                    m = m.without(held);
                 }
                 ui.add_enabled_ui(key.is_some(), |ui| {
-                    modifier_buttons(ui, m, held, KEY_IN_USE_BY_CLICKS);
+                    modifier_buttons(ui, &mut m, held, KEY_IN_USE_BY_CLICKS);
                 });
                 egui::ComboBox::from_id_salt("key")
                     .width(KEY_LIST_WIDTH)
@@ -453,13 +457,16 @@ impl Window<'_> {
                     .show_ui(ui, |ui| {
                         ui.selectable_value(&mut key, None, "None");
                         key_choices(ui, &mut key, |key| {
-                            let toggle = Hotkey { modifiers: *m, key };
+                            let toggle = Hotkey { modifiers: m, key };
                             d.buttons
                                 .key()
                                 .is_some_and(|held| hotkey_text::conflicts(toggle, held))
                         });
                     });
-                d.hotkey = key.map(|key| Hotkey { modifiers: *m, key });
+                d.hotkey = key.map(|key| Hotkey { modifiers: m, key });
+                if key.is_some() {
+                    self.modifiers = m;
+                }
             });
             if d.hotkey != before {
                 self.hotkey_edited = Some(ui.input(|i| i.time));
@@ -584,7 +591,8 @@ fn modifier_buttons(ui: &mut egui::Ui, m: &mut Modifiers, taken: Option<Key>, wh
 }
 
 /// The key to hold as a button: clicked, it waits for a key and returns the
-/// one pressed. Clicking again, or leaving the window, stops waiting.
+/// one pressed. Clicking again or anywhere else, or leaving the window, stops
+/// waiting.
 fn key_to_hold(ui: &mut egui::Ui, key: Key, capture: &mut Option<KeyCapture>) -> Option<Key> {
     let pressed = capture.as_mut().and_then(KeyCapture::poll);
     if pressed.is_some() || !ui.input(|i| i.focused) {
@@ -603,6 +611,8 @@ fn key_to_hold(ui: &mut egui::Ui, key: Key, capture: &mut Option<KeyCapture>) ->
     );
     if button.clicked() {
         *capture = (!waiting).then(KeyCapture::start);
+    } else if button.clicked_elsewhere() {
+        *capture = None;
     }
     if capture.is_some() {
         // With the focus, Space or Enter would click the button too.

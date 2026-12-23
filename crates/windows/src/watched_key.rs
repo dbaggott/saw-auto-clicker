@@ -23,6 +23,10 @@ pub(crate) enum Seen {
     },
 }
 
+/// The scan code of the Left Ctrl that Windows adds to each AltGr press and
+/// release, on layouts that have AltGr. Observed, not documented.
+const ALTGR_CTRL: u16 = 0x21D;
+
 pub(crate) struct WatchedKey {
     key: VIRTUAL_KEY,
     modifiers: Modifiers,
@@ -36,8 +40,21 @@ impl WatchedKey {
         }
     }
 
-    pub(crate) fn sees(&self, key: VIRTUAL_KEY, direction: Direction) -> Option<Seen> {
+    /// What an event of `key`, from the physical key `scan`, means. `pressed`
+    /// is the physical key the last press came from, whose release counts
+    /// whatever its virtual key: Shift pressed meanwhile turns a numpad digit
+    /// into a navigation key.
+    pub(crate) fn sees(
+        &self,
+        key: VIRTUAL_KEY,
+        scan: ScanCode,
+        pressed: ScanCode,
+        direction: Direction,
+    ) -> Option<Seen> {
         if key == self.key {
+            return (scan.code != ALTGR_CTRL).then_some(Seen::Key(direction));
+        }
+        if scan == pressed && scan.code != 0 && direction == Direction::Up {
             return Some(Seen::Key(direction));
         }
         let m = self.modifiers;
@@ -105,7 +122,7 @@ impl PressedScanCode {
 #[cfg(test)]
 mod tests {
     use saw_core::Key;
-    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_E, VK_F};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_E, VK_F, VK_HOME, VK_NUMPAD7};
 
     use super::*;
     use Direction::{Down, Up};
@@ -129,7 +146,56 @@ mod tests {
             (VK_F, Down, None),
             (VK_F, Up, None),
         ] {
-            assert_eq!(watched.sees(key, direction), seen, "{key:?} {direction:?}");
+            assert_eq!(
+                watched.sees(key, scan(1), scan(2), direction),
+                seen,
+                "{key:?} {direction:?}"
+            );
+        }
+    }
+
+    fn scan(code: u16) -> ScanCode {
+        ScanCode {
+            code,
+            extended: false,
+        }
+    }
+
+    fn alone(key: Key) -> WatchedKey {
+        WatchedKey::new(Hotkey {
+            modifiers: Modifiers::default(),
+            key,
+        })
+    }
+
+    #[test]
+    fn a_numpad_digit_released_under_shift_is_still_released() {
+        let watched = alone(Key::Code(VK_NUMPAD7.0 as u8));
+        let numpad_7 = scan(0x47);
+        assert_eq!(
+            watched.sees(VK_HOME, numpad_7, numpad_7, Up),
+            Some(Seen::Key(Up))
+        );
+        let home = ScanCode {
+            extended: true,
+            ..numpad_7
+        };
+        assert_eq!(watched.sees(VK_HOME, home, numpad_7, Up), None);
+        assert_eq!(watched.sees(VK_HOME, numpad_7, numpad_7, Down), None);
+    }
+
+    #[test]
+    fn the_ctrl_that_altgr_adds_is_not_left_ctrl() {
+        let watched = alone(Key::LeftCtrl);
+        for direction in [Down, Up] {
+            assert_eq!(
+                watched.sees(VK_LCONTROL, scan(ALTGR_CTRL), scan(0x1D), direction),
+                None
+            );
+            assert_eq!(
+                watched.sees(VK_LCONTROL, scan(0x1D), scan(0x1D), direction),
+                Some(Seen::Key(direction))
+            );
         }
     }
 

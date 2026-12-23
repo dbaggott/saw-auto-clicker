@@ -2,8 +2,9 @@
 
 use saw_core::Key;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyNameTextW, MAPVK_VK_TO_VSC_EX, MapVirtualKeyW, VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_MENU,
-    VK_NUMLOCK, VK_OEM_CLEAR, VK_PAUSE, VK_RMENU, VK_SHIFT, VK_SNAPSHOT,
+    GetKeyNameTextW, MAPVK_VK_TO_VSC_EX, MapVirtualKeyW, VIRTUAL_KEY, VK_BACK, VK_CONTROL,
+    VK_DELETE, VK_END, VK_HOME, VK_INSERT, VK_MENU, VK_NEXT, VK_NUMLOCK, VK_OEM_CLEAR, VK_PAUSE,
+    VK_PRIOR, VK_RMENU, VK_SHIFT, VK_SNAPSHOT,
 };
 
 use crate::hotkey::key_of;
@@ -60,7 +61,17 @@ pub fn key_label(code: u8) -> Option<String> {
         VK_SNAPSHOT => 0x37 | EXTENDED,
         vk => {
             let scan = unsafe { MapVirtualKeyW(vk.0.into(), MAPVK_VK_TO_VSC_EX) };
-            let extended = if scan >> 8 == 0xE0 { EXTENDED } else { 0 };
+            // It also gives Home and its neighbours the numpad's scan codes,
+            // which differ from their own in this alone.
+            let navigation = matches!(
+                vk,
+                VK_HOME | VK_END | VK_PRIOR | VK_NEXT | VK_INSERT | VK_DELETE
+            );
+            let extended = if navigation || scan >> 8 == 0xE0 {
+                EXTENDED
+            } else {
+                0
+            };
             scan & 0xFF | extended
         }
     };
@@ -77,7 +88,7 @@ pub fn key_label(code: u8) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        VK_CAPITAL, VK_DELETE, VK_E, VK_HOME, VK_LCONTROL, VK_NUMPAD7, VK_OEM_1, VK_RETURN,
+        VK_CAPITAL, VK_DECIMAL, VK_E, VK_LCONTROL, VK_NUMPAD7, VK_OEM_1, VK_RETURN,
     };
 
     use super::*;
@@ -122,6 +133,7 @@ mod tests {
         // The names follow the layout, so only that they differ is checked.
         let keys = [
             VK_CAPITAL,
+            VK_DECIMAL,
             VK_DELETE,
             VK_HOME,
             VK_NUMLOCK,

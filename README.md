@@ -24,7 +24,7 @@ Changes in the settings window are saved as you make them. The butterfly button 
 
 To auto-press a key instead of clicking, set **Clicks** to **Key**, click the button showing the key, and press the key you want. It can be any key Windows sees, including Ctrl, Alt or Shift alone, and the left and right ones count as different keys. If you also select Ctrl, Alt, Shift or Win beside it, hold those down before the key; only the key itself is pressed repeatedly, and letting go of either stops it. A key goes to the window you are typing in, so it repeats in a game's chat box too.
 
-Windows still acts on the repeated presses of keys it uses itself: Shift can bring up the Sticky Keys prompt (which you can turn off in Windows' accessibility settings), Win opens the Start menu, and Caps Lock turns on and off. The key can't be part of the toggle hotkey, so to repeat Ctrl, choose a hotkey without Ctrl in it.
+Windows still acts on the repeated presses of keys it uses itself: Shift can bring up the Sticky Keys prompt (which you can turn off in Windows' accessibility settings), Win opens the Start menu, and Caps Lock turns on and off. The key can't be part of the toggle hotkey, so to repeat Ctrl, choose a hotkey without Ctrl in it. Let go of Ctrl, Alt, Shift or Win before pressing the toggle hotkey, since Windows ignores a hotkey pressed with an extra one of them down.
 
 The settings should all be self-explanatory. If they are not, open an issue requesting clarification.
 
