@@ -16,9 +16,11 @@ use fastrand::Rng;
 
 use crate::backend::{Inject, Observe, Target};
 use crate::clock::{Clock, Time};
-use crate::gate::{Button, ButtonEvent, ButtonGate, Direction, Inbox, Source, Verdict};
+use crate::gate::{
+    Button, ButtonEvent, ButtonGate, Direction, Inbox, KeyBursting, Source, Verdict,
+};
 use crate::scheduler::{Input, Scheduler, Status, Wake};
-use crate::settings::{Apps, ClickButtons, Settings};
+use crate::settings::{Apps, ClickButtons, Hotkey, Settings};
 
 pub fn ms(n: u64) -> Duration {
     Duration::from_millis(n)
@@ -89,6 +91,7 @@ struct World {
     target_app: Option<String>,
     reinstalls: Vec<Time>,
     reinstall_pending: bool,
+    watched_keys: Vec<Option<Hotkey>>,
     statuses: Vec<(Time, Status)>,
 }
 
@@ -125,7 +128,7 @@ impl Inject for FakeBackend {
         );
     }
 
-    fn target_at_cursor(&mut self) -> Target {
+    fn target(&mut self, _: Button) -> Target {
         let world = self.0.lock().unwrap();
         Target {
             injectable: world.injectable,
@@ -140,6 +143,10 @@ impl Observe for FakeBackend {
         let now = world.now;
         world.reinstalls.push(now);
         world.reinstall_pending = true;
+    }
+
+    fn watch_key(&mut self, key: Option<Hotkey>) {
+        self.0.lock().unwrap().watched_keys.push(key);
     }
 }
 
@@ -189,6 +196,7 @@ impl Sim {
             target_app: Some(TARGET_APP.into()),
             reinstalls: Vec::new(),
             reinstall_pending: false,
+            watched_keys: Vec::new(),
             statuses: Vec::new(),
         }));
         let (tx, inbox) = mpsc::channel();
@@ -199,12 +207,14 @@ impl Sim {
             let now = world.now;
             world.statuses.push((now, status));
         });
+        let key_bursting = KeyBursting::default();
         Sim {
-            gate: ButtonGate::new(control.clone()),
+            gate: ButtonGate::new(control.clone(), key_bursting.clone()),
             scheduler: Scheduler::new(
                 FakeBackend(Arc::clone(&world)),
                 settings,
                 Rng::with_seed(seed),
+                key_bursting,
                 on_status,
             ),
             world,
@@ -374,6 +384,11 @@ impl Sim {
             .filter(|(b, _)| *b == button)
             .map(|&(_, i)| i)
             .collect()
+    }
+
+    /// Every key the scheduler asked to be watched, in order.
+    pub fn watched_keys(&self) -> Vec<Option<Hotkey>> {
+        self.world.lock().unwrap().watched_keys.clone()
     }
 
     pub fn reinstalls(&self) -> Vec<Time> {

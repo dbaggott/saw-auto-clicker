@@ -159,7 +159,7 @@ fn win32_combination(hotkey: Hotkey) -> (HOT_KEY_MODIFIERS, VIRTUAL_KEY) {
     (modifiers, virtual_key(hotkey.key))
 }
 
-fn virtual_key(key: Key) -> VIRTUAL_KEY {
+pub(crate) fn virtual_key(key: Key) -> VIRTUAL_KEY {
     match key {
         Key::A => VK_A,
         Key::B => VK_B,
@@ -221,6 +221,13 @@ fn virtual_key(key: Key) -> VIRTUAL_KEY {
         Key::F22 => VK_F22,
         Key::F23 => VK_F23,
         Key::F24 => VK_F24,
+        Key::Space => VK_SPACE,
+        Key::Enter => VK_RETURN,
+        Key::Tab => VK_TAB,
+        Key::Up => VK_UP,
+        Key::Down => VK_DOWN,
+        Key::Left => VK_LEFT,
+        Key::Right => VK_RIGHT,
     }
 }
 

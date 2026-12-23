@@ -118,7 +118,7 @@ fn disabled_no_burst_starts_and_every_event_passes() {
     presses(&mut sim, LEFT, &times);
     presses(&mut sim, RIGHT, &times);
     sim.run_until(at_ms(5_000));
-    for button in Button::ALL {
+    for button in [LEFT, RIGHT] {
         assert!(sim.injections(button).is_empty());
         assert_eq!(physical(&sim, button), expected(&times));
     }

@@ -234,7 +234,7 @@ fn hook_death_stops_both_buttons_and_leaves_neither_down() {
     sim.release(Button::Right, at_ms(1_000));
     sim.run_until(at_ms(3_000));
     assert_eq!(sim.reinstalls(), [at_ms(0), at_ms(620)]);
-    for button in Button::ALL {
+    for button in [Button::Left, Button::Right] {
         sim.assert_ends_with_at_most_one_redundant_up(button, at_ms(1_000));
         assert!(sim.injections(button).iter().all(|i| i.at <= at_ms(620)));
     }

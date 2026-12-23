@@ -73,7 +73,7 @@ mod tests {
         let mut apps = Apps::default();
         apps.add("app.exe").unwrap();
         let draft = Draft {
-            cps: 50,
+            cps: 100,
             delay_ms: 2000,
             jitter: true,
             buttons: ClickButtons::Right,
@@ -101,8 +101,8 @@ mod tests {
     #[test]
     fn out_of_range_values_are_refused() {
         let mut draft = Draft::from(&Settings::default());
-        draft.cps = 51;
-        assert_eq!(draft.into_settings(), Err(SettingsError::Cps(51)));
+        draft.cps = 101;
+        assert_eq!(draft.into_settings(), Err(SettingsError::Cps(101)));
     }
 
     #[test]

@@ -11,7 +11,7 @@ use crate::clock::StdClock;
 use crate::gate::{Button, ButtonEvent, Direction, Source, Verdict};
 use crate::runtime::spawn;
 use crate::scheduler::Status;
-use crate::settings::{Apps, ClickButtons, Settings};
+use crate::settings::{Apps, ClickButtons, Hotkey, Settings};
 
 /// Injections go to the observing thread, as an OS echoes them to its hook.
 struct EchoingBackend {
@@ -29,7 +29,7 @@ impl Inject for EchoingBackend {
         self.hook.send(event).unwrap();
     }
 
-    fn target_at_cursor(&mut self) -> Target {
+    fn target(&mut self, _: Button) -> Target {
         Target {
             injectable: true,
             app: Some("app.exe".into()),
@@ -39,6 +39,8 @@ impl Inject for EchoingBackend {
 
 impl Observe for EchoingBackend {
     fn reinstall(&mut self) {}
+
+    fn watch_key(&mut self, _: Option<Hotkey>) {}
 }
 
 #[test]

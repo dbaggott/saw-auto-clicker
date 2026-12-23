@@ -2,7 +2,7 @@
 
 My kiddo complained to me that the auto-clickers he was finding were from "shady ass websites" that he didn't trust.  He asked me to make one for him and so it was that the SAW auto-clicker was born.  SAW stands for Shady Azz Website and the full experience is at https://shadyazzwebsite.dnbg.app 
 
-It works according to his specifications -- it can be enabled or disabled with a configurable hot key. When enabled, holding the mouse button for longer than the configurable delay causes the mouse to start auto-clicking at the target clicks per second (also configurable). It includes optional jitter to provide some natural variation to the clicking (target speed and click spacing). After some use in the field, we added an allow list so that it only functions in allowed applications and doesn't accidentally wreak havoc somewhere else if you forget to disable it.
+It works according to his specifications -- it can be enabled or disabled with a configurable hot key. When enabled, holding the mouse button for longer than the configurable delay causes the mouse to start auto-clicking at the target clicks per second (also configurable). It can do the same for a key on the keyboard instead of the mouse. It includes optional jitter to provide some natural variation to the clicking (target speed and click spacing). After some use in the field, we added an allow list so that it only functions in allowed applications and doesn't accidentally wreak havoc somewhere else if you forget to disable it.
 
 It probably works for trackpad-based clicking but that hasn't been tested on anything other than a Windows running in a VM on MacOS.
 
@@ -22,9 +22,15 @@ It only auto-clicks in the applications you allow, under **Applications** in the
 
 Changes in the settings window are saved as you make them. The butterfly button sets the clicks per second to what a person can reach by butterfly clicking and turns on Jitter, which adds natural variation to the click rate.
 
+To auto-press a key instead of clicking, set **Clicks** to **Key** and choose the key. If you choose Ctrl, Alt, Shift or Win with it, hold those down before the key; only the key itself is pressed repeatedly, and letting go of either stops it. A key goes to the window you are typing in, so it repeats in a game's chat box too.
+
 The settings should all be self-explanatory. If they are not, open an issue requesting clarification.
 
 ## Additional Notes
+
+### What it sees of your keyboard
+
+To notice that you are holding the chosen key, the app has to ask Windows to show it every key press. It does that only while **Clicks** is set to **Key**, compares each press with the key you chose and its Ctrl, Alt, Shift or Win, and keeps and sends nothing. With the mouse chosen, Windows only tells it about the toggle hotkey.
 
 ### Administrator windows
 

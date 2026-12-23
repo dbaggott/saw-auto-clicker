@@ -2,6 +2,12 @@
 
 Each release's notes are its section here. CI fails when the workspace version in `Cargo.toml` has no section, so bumping the version means writing one.
 
+## v2.1.0
+
+- The app can auto-press a key instead of clicking the mouse. In Settings, set Clicks to Key and choose the key, with Ctrl, Alt, Shift or Win if you like. Hold it down in an allowed application and it is pressed repeatedly, with the same speed, delay and Jitter as clicks.
+- Clicks per second now goes up to 100, from 50. With Jitter on, settings above 44 can now drift past 50.
+- The toggle hotkey can also use Space, Enter, Tab and the arrow keys, together with Ctrl, Alt or Win.
+
 ## v2.0.0
 
 - Auto-clicking now happens only in the applications you allow, so holding a button to drag files, select text or move a window in any other program works as usual. Allow applications in Settings, under Applications, from the programs that are running.

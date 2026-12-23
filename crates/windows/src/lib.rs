@@ -1,4 +1,4 @@
-//! Windows backend of saw-auto-clicker: a low-level mouse hook on its own
+//! Windows backend of saw-auto-clicker: low-level input hooks on their own
 //! thread, tagged `SendInput` injection, a high-resolution waitable timer,
 //! the toggle hotkey, the target check and the list of running apps, wired to the core by
 //! [`Clicker`]. Win32 code lives behind `cfg(windows)` so the workspace still
@@ -26,6 +26,8 @@ mod hook;
 mod hotkey;
 #[cfg(windows)]
 mod throttling;
+#[cfg(windows)]
+mod watched_key;
 
 #[cfg(windows)]
 pub use apps::running_apps;

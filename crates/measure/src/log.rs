@@ -139,6 +139,7 @@ pub fn button_name(button: Button) -> &'static str {
     match button {
         Button::Left => "left",
         Button::Right => "right",
+        Button::Key => "key",
     }
 }
 
@@ -169,6 +170,7 @@ impl FromStr for Record {
             button: match button {
                 "left" => Button::Left,
                 "right" => Button::Right,
+                "key" => Button::Key,
                 _ => return Err(format!("bad button {button:?}")),
             },
             kind: match kind {

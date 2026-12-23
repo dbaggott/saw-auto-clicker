@@ -7,7 +7,7 @@ use fastrand::Rng;
 
 use crate::backend::{Inject, Observe};
 use crate::clock::Clock;
-use crate::gate::{ButtonGate, Inbox};
+use crate::gate::{ButtonGate, Inbox, KeyBursting};
 use crate::scheduler::{Input, Scheduler, Status};
 use crate::settings::Settings;
 
@@ -28,12 +28,19 @@ where
 {
     let (tx, rx) = mpsc::channel();
     let inbox = Inbox::new(tx, Arc::clone(&clock));
-    let scheduler = Scheduler::new(backend, settings, Rng::new(), Box::new(on_status));
+    let key_bursting = KeyBursting::default();
+    let scheduler = Scheduler::new(
+        backend,
+        settings,
+        Rng::new(),
+        key_bursting.clone(),
+        Box::new(on_status),
+    );
     let thread = thread::Builder::new()
         .name("saw-scheduler".into())
         .spawn(move || scheduler.run(rx, &*clock))?;
     Ok((
-        ButtonGate::new(inbox.clone()),
+        ButtonGate::new(inbox.clone(), key_bursting),
         SchedulerHandle {
             controller: Controller { inbox },
             thread,
@@ -61,7 +68,8 @@ impl Controller {
     }
 
     /// Takes effect from the next press. A running burst keeps its interval
-    /// and Jitter, so its timing stays on D5's grid.
+    /// and Jitter, so its timing stays on D5's grid. A burst of the chosen key
+    /// ends when another key, or none, is chosen.
     pub fn set_settings(&self, settings: Settings) {
         self.inbox.send(Input::SetSettings(settings));
     }

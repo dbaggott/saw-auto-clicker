@@ -1,4 +1,5 @@
-//! The target, the top-level window under the cursor: whether an injection
+//! The target, the top-level window under the cursor for a mouse button and
+//! the foreground one for a key: whether an injection
 //! now would reach it, judged by comparing integrity levels (R16, C5), and
 //! which app it belongs to (R21).
 
@@ -16,7 +17,7 @@ mod win {
     use std::io;
     use std::mem::size_of;
 
-    use saw_core::Target;
+    use saw_core::{Button, Target};
     use windows::Win32::Foundation::{HANDLE, POINT};
     use windows::Win32::Security::{
         GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_MANDATORY_LABEL,
@@ -24,7 +25,7 @@ mod win {
     };
     use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
     use windows::Win32::UI::WindowsAndMessaging::{
-        GA_ROOT, GetAncestor, GetCursorPos, WindowFromPoint,
+        GA_ROOT, GetAncestor, GetCursorPos, GetForegroundWindow, WindowFromPoint,
     };
 
     use super::injectable;
@@ -42,8 +43,8 @@ mod win {
             Ok(TargetCheck { own_level })
         }
 
-        pub(crate) fn target(&self) -> Target {
-            let process = target_process().ok();
+        pub(crate) fn target(&self, button: Button) -> Target {
+            let process = target_process(button).ok();
             let level = process
                 .as_ref()
                 .and_then(|p| unsafe { integrity_level(p.raw()) }.ok());
@@ -54,14 +55,19 @@ mod win {
         }
     }
 
-    /// The process that owns the top-level window under the cursor.
-    fn target_process() -> io::Result<OwnedHandle> {
+    /// The process that owns the window an injection for `button` reaches.
+    fn target_process(button: Button) -> io::Result<OwnedHandle> {
         unsafe {
-            let mut cursor = POINT::default();
-            GetCursorPos(&mut cursor)?;
-            let window = GetAncestor(WindowFromPoint(cursor), GA_ROOT);
+            let window = match button {
+                Button::Left | Button::Right => {
+                    let mut cursor = POINT::default();
+                    GetCursorPos(&mut cursor)?;
+                    GetAncestor(WindowFromPoint(cursor), GA_ROOT)
+                }
+                Button::Key => GetForegroundWindow(),
+            };
             if window.is_invalid() {
-                return Err(io::Error::other("no window under the cursor"));
+                return Err(io::Error::other("no window to click into"));
             }
             Ok(window_process(window)?.1)
         }

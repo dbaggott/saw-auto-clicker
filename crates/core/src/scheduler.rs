@@ -5,7 +5,7 @@ use fastrand::Rng;
 
 use crate::backend::{Inject, Observe};
 use crate::clock::{Clock, Time};
-use crate::gate::{Button, ButtonEvent, Direction, Source};
+use crate::gate::{Button, ButtonEvent, Direction, KeyBursting, Source};
 use crate::jitter::{Cycle, Grid, HUMAN_JITTER, MIN_PHASE, RATE_SPREAD, Rate};
 use crate::settings::{Apps, Settings};
 
@@ -21,6 +21,7 @@ const QUIT_GRACE: Duration = Duration::from_millis(100);
 #[derive(Debug)]
 pub(crate) enum Input {
     Observed(ButtonEvent),
+    Interrupted(Button),
     SetEnabled(bool),
     ToggleEnabled,
     SetSettings(Settings),
@@ -32,8 +33,8 @@ pub(crate) enum Input {
 pub enum Status {
     Enabled,
     Disabled,
-    /// A burst did not start, or ended, because the window under the cursor,
-    /// one of the chosen apps, can't be injected into (R16).
+    /// A burst did not start, or ended, because the window it would click
+    /// into, one of the chosen apps, can't be injected into (R16).
     TargetNotInjectable(Button),
 }
 
@@ -131,8 +132,9 @@ pub(crate) struct Scheduler<B> {
     backend: B,
     settings: Settings,
     enabled: bool,
-    tracks: [Track; 2],
+    tracks: [Track; Button::COUNT],
     rng: Rng,
+    key_bursting: KeyBursting,
     last_reinstall: Time,
     quit_by: Option<Time>,
     on_status: Box<dyn FnMut(Status) + Send>,
@@ -140,17 +142,20 @@ pub(crate) struct Scheduler<B> {
 
 impl<B: Observe + Inject> Scheduler<B> {
     pub(crate) fn new(
-        backend: B,
+        mut backend: B,
         settings: Settings,
         rng: Rng,
+        key_bursting: KeyBursting,
         on_status: Box<dyn FnMut(Status) + Send>,
     ) -> Scheduler<B> {
+        backend.watch_key(settings.buttons().key());
         Scheduler {
             backend,
             settings,
             enabled: false,
-            tracks: [Track::Idle, Track::Idle],
+            tracks: [const { Track::Idle }; Button::COUNT],
             rng,
+            key_bursting,
             last_reinstall: Time::ZERO,
             quit_by: None,
             on_status,
@@ -179,15 +184,24 @@ impl<B: Observe + Inject> Scheduler<B> {
                 Err(TryRecvError::Disconnected) => return Wake::Exit,
             }
         }
-        self.poll(now)
+        let wake = self.poll(now);
+        let key = &self.tracks[Button::Key.index()];
+        self.key_bursting.set(matches!(key, Track::Burst(_)));
+        wake
     }
 
     fn handle(&mut self, input: Input, now: Time) {
         match input {
             Input::Observed(event) => self.observed(event, now),
+            Input::Interrupted(button) => {
+                let track = &mut self.tracks[button.index()];
+                if matches!(track, Track::Burst(_) | Track::Pending { .. }) {
+                    *track = Track::Held;
+                }
+            }
             Input::SetEnabled(enabled) => self.set_enabled(enabled, now),
             Input::ToggleEnabled => self.set_enabled(!self.enabled, now),
-            Input::SetSettings(settings) => self.settings = settings,
+            Input::SetSettings(settings) => self.set_settings(settings),
             Input::Shutdown => self.begin_quit(now),
         }
     }
@@ -220,6 +234,21 @@ impl<B: Observe + Inject> Scheduler<B> {
                 _ => {}
             },
         }
+    }
+
+    fn set_settings(&mut self, settings: Settings) {
+        let key = settings.buttons().key();
+        if key != self.settings.buttons().key() {
+            let track = &mut self.tracks[Button::Key.index()];
+            // The old key's release is about to go unobserved, so a down
+            // still in flight must not be the last thing applications get.
+            if matches!(track, Track::Burst(_)) {
+                self.backend.inject(Button::Key, Direction::Up);
+            }
+            *track = Track::Idle;
+            self.backend.watch_key(key);
+        }
+        self.settings = settings;
     }
 
     fn set_enabled(&mut self, enabled: bool, now: Time) {
@@ -332,7 +361,7 @@ impl<B: Observe + Inject> Scheduler<B> {
                 // The current settings' apps, not the press's: removing an
                 // app stops it bursting from then on, as the check before
                 // each up does.
-                if let Some(refusal) = refusal(&mut self.backend, self.settings.apps()) {
+                if let Some(refusal) = refusal(&mut self.backend, button, self.settings.apps()) {
                     *track = Track::Held;
                     refusal.report(button, &mut self.on_status);
                     return None;
@@ -352,7 +381,7 @@ impl<B: Observe + Inject> Scheduler<B> {
                     return Some(due);
                 }
                 if burst.next == Direction::Up
-                    && let Some(refusal) = refusal(&mut self.backend, self.settings.apps())
+                    && let Some(refusal) = refusal(&mut self.backend, button, self.settings.apps())
                 {
                     // The last injection was a down, so the physical up ends
                     // the burst cleanly.
@@ -427,11 +456,11 @@ impl Refusal {
 
 /// Reads the target only when some app is chosen: with none, the answer
 /// can't depend on it.
-fn refusal(backend: &mut impl Inject, apps: &Apps) -> Option<Refusal> {
+fn refusal(backend: &mut impl Inject, button: Button, apps: &Apps) -> Option<Refusal> {
     if apps.is_empty() {
         return Some(Refusal::NotChosen);
     }
-    let target = backend.target_at_cursor();
+    let target = backend.target(button);
     if !target.app.as_deref().is_some_and(|app| apps.contains(app)) {
         Some(Refusal::NotChosen)
     } else if !target.injectable {

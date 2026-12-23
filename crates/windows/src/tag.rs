@@ -2,14 +2,14 @@
 
 use saw_core::Source;
 
-/// What every injection carries in `MOUSEINPUT.dwExtraInfo`, and what the hook
-/// reads back from `MSLLHOOKSTRUCT.dwExtraInfo`. Its top 24 bits differ from
+/// What every injection carries in its `dwExtraInfo`, and what the hooks read
+/// back from theirs. Its top 24 bits differ from
 /// the `0xFF515700` signature Windows puts on pen- and touch-promoted mouse
 /// input.
 pub(crate) const OWN_EVENT_TAG: usize = 0x5341_5743;
 
 /// Only the exact tag marks an event as the app's own. Everything else is
-/// physical, including events another program injected (`LLMHF_INJECTED`), so
+/// physical, including events another program injected, so
 /// a user on remapping software still counts as pressing (C2).
 pub(crate) fn source_of(extra_info: usize) -> Source {
     if extra_info == OWN_EVENT_TAG {

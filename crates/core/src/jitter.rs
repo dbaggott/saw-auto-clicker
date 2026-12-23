@@ -232,7 +232,7 @@ mod tests {
 
     #[test]
     fn the_moving_grid_keeps_nominal_intervals_actual_intervals_and_the_mean_in_bounds() {
-        for cps in [1, 10, 15, 50] {
+        for cps in [1, 10, 15, 50, 100] {
             for seed in 1..=5 {
                 check_grid(cps, seed, 3_000);
             }
@@ -243,7 +243,7 @@ mod tests {
     fn at_the_top_of_the_range_the_band_is_clamped() {
         let start = Time::ZERO;
         let mut rng = Rng::with_seed(3);
-        let rate = Rate::drifting(start, 50, RATE_SPREAD, &mut rng);
+        let rate = Rate::drifting(start, *CPS_RANGE.end(), RATE_SPREAD, &mut rng);
         let mut grid = Grid::new(start, rate, HUMAN_JITTER, rng);
         let mut prev = start;
         let mut fastest = Duration::MAX;
@@ -252,6 +252,6 @@ mod tests {
             fastest = fastest.min(grid.nominal - prev);
             prev = grid.nominal;
         }
-        assert!(fastest + Duration::from_nanos(2) >= Duration::from_millis(20));
+        assert!(fastest + Duration::from_nanos(2) >= Duration::from_secs(1) / *CPS_RANGE.end());
     }
 }

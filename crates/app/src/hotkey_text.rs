@@ -1,12 +1,13 @@
-//! The toggle hotkey as text, such as `Ctrl+Alt+F8`: how the config file
-//! stores it and how the settings window and its messages show it.
+//! A key and its modifiers as text, such as `Ctrl+Alt+F8`: how the config file
+//! stores the toggle hotkey and the key that auto-clicks, and how the settings
+//! window and its messages show them.
 
 use std::fmt;
 
 use saw_core::{Hotkey, Key, Modifiers};
 
-/// Every key the hotkey can use, in the order the settings window lists them.
-pub const KEYS: [(Key, &str); 60] = [
+/// Every key a hotkey can use, in the order the settings window lists them.
+pub const KEYS: [(Key, &str); 67] = [
     (Key::F1, "F1"),
     (Key::F2, "F2"),
     (Key::F3, "F3"),
@@ -67,6 +68,13 @@ pub const KEYS: [(Key, &str); 60] = [
     (Key::Digit7, "7"),
     (Key::Digit8, "8"),
     (Key::Digit9, "9"),
+    (Key::Space, "Space"),
+    (Key::Enter, "Enter"),
+    (Key::Tab, "Tab"),
+    (Key::Up, "Up arrow"),
+    (Key::Down, "Down arrow"),
+    (Key::Left, "Left arrow"),
+    (Key::Right, "Right arrow"),
 ];
 
 pub fn key_name(key: Key) -> &'static str {
@@ -121,7 +129,7 @@ pub fn parse(text: &str) -> Result<Hotkey, String> {
             .iter()
             .find(|(_, name)| name.eq_ignore_ascii_case(part))
             .map(|(k, _)| *k)
-            .ok_or_else(|| format!("{part:?} is not a key the hotkey can use"))?;
+            .ok_or_else(|| format!("{part:?} is not a key that can be used"))?;
         if key.replace(found).is_some() {
             return Err(format!("{text:?} names more than one key"));
         }
@@ -130,8 +138,9 @@ pub fn parse(text: &str) -> Result<Hotkey, String> {
     Ok(Hotkey { modifiers, key })
 }
 
-/// Refuses a letter or digit without Ctrl, Alt or Win: registered alone or
-/// with only Shift, it would take that key away from typing in every app.
+/// Refuses a toggle hotkey on any key but a function key without Ctrl, Alt or
+/// Win: registered alone or with only Shift, it would take that key away from
+/// typing in every app.
 pub fn usable(hotkey: Hotkey) -> Result<Hotkey, String> {
     let m = hotkey.modifiers;
     let function_key = matches!(
@@ -168,6 +177,13 @@ pub fn usable(hotkey: Hotkey) -> Result<Hotkey, String> {
         ));
     }
     Ok(hotkey)
+}
+
+/// Whether the toggle hotkey can't be used while `held` auto-clicks: they
+/// share a key, so its repeated presses would toggle too. The modifiers don't
+/// matter, because others may be down while `held` is.
+pub fn conflicts(toggle: Hotkey, held: Hotkey) -> bool {
+    toggle.key == held.key
 }
 
 #[cfg(test)]
