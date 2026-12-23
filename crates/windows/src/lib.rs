@@ -25,6 +25,8 @@ mod hook;
 #[cfg(windows)]
 mod hotkey;
 #[cfg(windows)]
+mod key_capture;
+#[cfg(windows)]
 mod throttling;
 #[cfg(windows)]
 mod watched_key;
@@ -37,6 +39,8 @@ pub use clicker::Clicker;
 pub use clock::WaitableTimerClock;
 #[cfg(windows)]
 pub use hotkey::HotkeyThread;
+#[cfg(windows)]
+pub use key_capture::{KeyCapture, key_label};
 
 /// Which kinds of Windows power throttling the process turns off at start
 /// (R12). Whether either is needed alongside the high-resolution timer is

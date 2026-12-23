@@ -12,7 +12,7 @@ use saw_core::{Button, ButtonEvent, ButtonGate, Direction, Hotkey, Source, Verdi
 use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
-use windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY;
+use windows::Win32::UI::Input::KeyboardAndMouse::{VIRTUAL_KEY, VK_RSHIFT};
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetMessageW, HC_ACTION, HHOOK, HOOKPROC, KBDLLHOOKSTRUCT, LLKHF_EXTENDED,
     LLKHF_UP, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW, PostThreadMessageW,
@@ -75,7 +75,8 @@ impl Observer {
         } else {
             Direction::Down
         };
-        match watched.sees(VIRTUAL_KEY(info.vkCode as u16), direction)? {
+        let key = VIRTUAL_KEY(info.vkCode as u16);
+        match watched.sees(key, direction)? {
             Seen::ModifierUp { twin } => {
                 if !held(twin) {
                     self.gate.interrupt(Button::Key);
@@ -89,7 +90,9 @@ impl Observer {
                 if pressed {
                     self.scan.set(ScanCode {
                         code: info.scanCode as u16,
-                        extended: info.flags.contains(LLKHF_EXTENDED),
+                        // The hook marks Right Shift extended, but the
+                        // messages and raw input of a real press don't.
+                        extended: info.flags.contains(LLKHF_EXTENDED) && key != VK_RSHIFT,
                     });
                 }
                 let verdict = self.observe(ButtonEvent {
