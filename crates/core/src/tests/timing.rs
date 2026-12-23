@@ -30,7 +30,7 @@ fn downs(sim: &Sim) -> Vec<Time> {
 
 #[test]
 fn without_jitter_downs_are_exactly_one_interval_apart() {
-    for cps in [1, 7, 20, 50] {
+    for cps in [1, 7, 20, 50, 100] {
         let s = settings(cps, 250, false);
         let interval = s.interval();
         let mut sim = Sim::enabled(s);

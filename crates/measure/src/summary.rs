@@ -63,13 +63,9 @@ impl Intervals {
 /// button is not attributed to one.
 pub fn holds(log: &Log) -> Vec<Hold> {
     let mut done = Vec::new();
-    let mut open: [Option<Hold>; 2] = [None, None];
-    let slot = |button| match button {
-        Button::Left => 0,
-        Button::Right => 1,
-    };
+    let mut open: [Option<Hold>; Button::COUNT] = Default::default();
     for record in &log.records {
-        let current = &mut open[slot(record.button)];
+        let current = &mut open[record.button.index()];
         match record.kind {
             Kind::Press => {
                 // A press with no release before it means the release went

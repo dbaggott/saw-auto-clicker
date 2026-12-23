@@ -1,30 +1,36 @@
-//! The observing thread (R11, C1): a low-level mouse hook on a thread that
-//! does nothing but pump messages and run the hook callback.
+//! The observing thread (R11, C1): low-level hooks on a thread that does
+//! nothing but pump messages and run their callbacks. The mouse hook is always
+//! there. The keyboard hook, which Windows calls for every keystroke, is there
+//! only while a key is chosen to auto-click.
 
 use std::cell::RefCell;
 use std::io;
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread::{self, JoinHandle};
 
-use saw_core::{Button, ButtonEvent, ButtonGate, Direction, Verdict};
+use saw_core::{Button, ButtonEvent, ButtonGate, Direction, Hotkey, Source, Verdict};
 use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GetMessageW, HC_ACTION, HHOOK, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW,
-    PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx, WH_MOUSE_LL, WM_APP,
+    CallNextHookEx, GetMessageW, HC_ACTION, HHOOK, HOOKPROC, KBDLLHOOKSTRUCT, LLKHF_EXTENDED,
+    LLKHF_UP, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW, PostThreadMessageW,
+    SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WINDOWS_HOOK_ID, WM_APP,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP,
 };
 
 use crate::tag::source_of;
+use crate::watched_key::{PressedScanCode, ScanCode, Seen, WatchedKey, held};
 
-/// Runs on the hook thread with each left or right event and the verdict it
+/// Runs on the hook thread with each event the gate sees and the verdict it
 /// got, after the gate has decided. It runs inside the hook callback, so it
 /// must return as promptly as the gate does (C1).
 pub(crate) type ObservedTap = Box<dyn FnMut(ButtonEvent, Verdict) + Send>;
 
 const WM_REINSTALL: u32 = WM_APP;
 const WM_STOP: u32 = WM_APP + 1;
+const WM_WATCH_KEY: u32 = WM_APP + 2;
 
 /// The left or right button event a hook message carries, if any. Every other
 /// message, such as a move, the wheel, or the middle and side buttons, is not
@@ -47,35 +53,113 @@ pub(crate) fn button_event(message: u32, extra_info: usize) -> Option<ButtonEven
 struct Observer {
     gate: ButtonGate,
     tap: ObservedTap,
-    hook: Option<HHOOK>,
+    mouse_hook: Option<HHOOK>,
+    watched_key: Option<WatchedKey>,
+    /// Present only with `watched_key`.
+    keyboard_hook: Option<HHOOK>,
+    scan: Arc<PressedScanCode>,
+}
+
+impl Observer {
+    fn observe(&mut self, event: ButtonEvent) -> Verdict {
+        let verdict = self.gate.observe(event);
+        (self.tap)(event, verdict);
+        verdict
+    }
+
+    /// The verdict on a keyboard event, or `None` when it is not the gate's.
+    fn keyboard_event(&mut self, info: &KBDLLHOOKSTRUCT) -> Option<Verdict> {
+        let watched = self.watched_key.as_ref()?;
+        let direction = if info.flags.contains(LLKHF_UP) {
+            Direction::Up
+        } else {
+            Direction::Down
+        };
+        match watched.sees(VIRTUAL_KEY(info.vkCode as u16), direction)? {
+            Seen::ModifierUp { twin } => {
+                if !held(twin) {
+                    self.gate.interrupt(Button::Key);
+                }
+                None
+            }
+            Seen::Key(direction) => {
+                let source = source_of(info.dwExtraInfo);
+                let pressed = (source, direction) == (Source::Physical, Direction::Down);
+                let interrupted = pressed && !watched.modifiers_held();
+                if pressed {
+                    self.scan.set(ScanCode {
+                        code: info.scanCode as u16,
+                        extended: info.flags.contains(LLKHF_EXTENDED),
+                    });
+                }
+                let verdict = self.observe(ButtonEvent {
+                    button: Button::Key,
+                    direction,
+                    source,
+                });
+                if interrupted {
+                    self.gate.interrupt(Button::Key);
+                }
+                Some(verdict)
+            }
+        }
+    }
+
+    fn unhook(&mut self) {
+        for hook in [self.mouse_hook.take(), self.keyboard_hook.take()]
+            .into_iter()
+            .flatten()
+        {
+            // Fails only for a hook Windows already removed (C1).
+            let _ = unsafe { UnhookWindowsHookEx(hook) };
+        }
+    }
 }
 
 thread_local! {
-    /// The hook callback is a plain function that Windows runs on the thread
+    /// A hook callback is a plain function that Windows runs on the thread
     /// that installed it, so it finds that thread's gate here.
     static OBSERVER: RefCell<Option<Observer>> = const { RefCell::new(None) };
 }
 
-/// Owns the hook thread. Dropping it removes the hook and joins the thread.
+/// Owns the hook thread. Dropping it removes the hooks and joins the thread.
 pub(crate) struct HookThread {
-    thread_id: u32,
+    remote: HookRemote,
     thread: Option<JoinHandle<()>>,
     handover: Option<mpsc::SyncSender<(ButtonGate, ObservedTap)>>,
     installed: mpsc::Receiver<io::Result<()>>,
 }
 
-/// What the scheduler holds to replace the hook (D8).
-#[derive(Clone, Copy)]
-pub(crate) struct Reinstaller {
+/// What the scheduler holds to direct the hook thread. Its requests are
+/// queued there and return at once.
+#[derive(Clone)]
+pub(crate) struct HookRemote {
     thread_id: u32,
+    /// The key the next `WM_WATCH_KEY` changes to.
+    key: Arc<Mutex<Option<Hotkey>>>,
+    scan: Arc<PressedScanCode>,
 }
 
-impl Reinstaller {
-    /// Queues the reinstall on the hook thread and returns at once.
-    pub(crate) fn request(self) {
+impl HookRemote {
+    /// Replaces the hooks (D8).
+    pub(crate) fn reinstall(&self) {
+        self.post(WM_REINSTALL);
+    }
+
+    pub(crate) fn watch_key(&self, key: Option<Hotkey>) {
+        *self.key.lock().unwrap_or_else(PoisonError::into_inner) = key;
+        self.post(WM_WATCH_KEY);
+    }
+
+    /// The scan code of the watched key's last physical press.
+    pub(crate) fn pressed_scan_code(&self) -> ScanCode {
+        self.scan.get()
+    }
+
+    fn post(&self, message: u32) {
         // Posting fails only once the hook thread has exited, when there is
-        // no hook left to replace.
-        let _ = unsafe { PostThreadMessageW(self.thread_id, WM_REINSTALL, WPARAM(0), LPARAM(0)) };
+        // no hook left to direct.
+        let _ = unsafe { PostThreadMessageW(self.thread_id, message, WPARAM(0), LPARAM(0)) };
     }
 }
 
@@ -88,6 +172,10 @@ impl HookThread {
         let (id_tx, id_rx) = mpsc::sync_channel(1);
         let (handover, handed_over) = mpsc::sync_channel::<(ButtonGate, ObservedTap)>(1);
         let (installed_tx, installed) = mpsc::sync_channel(1);
+        let key = Arc::new(Mutex::new(None));
+        let next_key = Arc::clone(&key);
+        let scan = Arc::new(PressedScanCode::default());
+        let pressed = Arc::clone(&scan);
         let thread = thread::Builder::new()
             .name("saw-hook".into())
             .spawn(move || {
@@ -106,39 +194,42 @@ impl HookThread {
                 OBSERVER.set(Some(Observer {
                     gate,
                     tap,
-                    hook: None,
+                    mouse_hook: None,
+                    watched_key: None,
+                    keyboard_hook: None,
+                    scan: pressed,
                 }));
-                let result = install();
+                let result = install_mouse();
                 let ok = result.is_ok();
                 let _ = installed_tx.send(result);
                 if ok {
-                    pump();
+                    pump(&next_key);
                 }
-                if let Some(hook) = OBSERVER.take().and_then(|o| o.hook) {
-                    unsafe {
-                        let _ = UnhookWindowsHookEx(hook);
-                    }
+                if let Some(mut observer) = OBSERVER.take() {
+                    observer.unhook();
                 }
             })?;
         let thread_id = id_rx
             .recv()
             .map_err(|_| io::Error::other("the hook thread exited before starting"))?;
         Ok(HookThread {
-            thread_id,
+            remote: HookRemote {
+                thread_id,
+                key,
+                scan,
+            },
             thread: Some(thread),
             handover: Some(handover),
             installed,
         })
     }
 
-    pub(crate) fn reinstaller(&self) -> Reinstaller {
-        Reinstaller {
-            thread_id: self.thread_id,
-        }
+    pub(crate) fn remote(&self) -> HookRemote {
+        self.remote.clone()
     }
 
-    /// Hands the thread its gate and installs the hook, returning once it is
-    /// in place.
+    /// Hands the thread its gate and installs the mouse hook, returning once
+    /// it is in place.
     pub(crate) fn observe(&mut self, gate: ButtonGate, tap: ObservedTap) -> io::Result<()> {
         let gone = || io::Error::other("the hook thread exited");
         self.handover
@@ -154,16 +245,14 @@ impl Drop for HookThread {
     fn drop(&mut self) {
         // A thread still waiting for its gate exits when the sender goes.
         self.handover = None;
-        unsafe {
-            let _ = PostThreadMessageW(self.thread_id, WM_STOP, WPARAM(0), LPARAM(0));
-        }
+        self.remote.post(WM_STOP);
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
     }
 }
 
-fn pump() {
+fn pump(next_key: &Mutex<Option<Hotkey>>) {
     let mut msg = MSG::default();
     loop {
         // 0 is WM_QUIT and -1 an error; neither leaves anything to pump.
@@ -174,38 +263,66 @@ fn pump() {
         match msg.message {
             WM_STOP => return,
             WM_REINSTALL => reinstall(),
+            WM_WATCH_KEY => {
+                let key = *next_key.lock().unwrap_or_else(PoisonError::into_inner);
+                watch_key(key);
+            }
             _ => {}
         }
     }
 }
 
-fn install() -> io::Result<()> {
+fn install(kind: WINDOWS_HOOK_ID, callback: HOOKPROC) -> io::Result<HHOOK> {
     let module = unsafe { GetModuleHandleW(None) }?;
-    let hook =
-        unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), Some(HINSTANCE(module.0)), 0) }?;
+    Ok(unsafe { SetWindowsHookExW(kind, callback, Some(HINSTANCE(module.0)), 0) }?)
+}
+
+fn install_mouse() -> io::Result<()> {
+    let hook = install(WH_MOUSE_LL, Some(mouse_proc))?;
     OBSERVER.with_borrow_mut(|o| {
         if let Some(o) = o {
-            o.hook = Some(hook);
+            o.mouse_hook = Some(hook);
         }
     });
     Ok(())
 }
 
+/// Installs the keyboard hook if a key is watched.
+fn install_keyboard() {
+    OBSERVER.with_borrow_mut(|o| {
+        if let Some(o) = o
+            && o.watched_key.is_some()
+        {
+            o.keyboard_hook = install(WH_KEYBOARD_LL, Some(keyboard_proc)).ok();
+        }
+    });
+}
+
 /// D8: unhook, forget what applications hold, install. The reset runs between
-/// the two, on this thread, so it lands before the new hook's first event.
+/// the two, on this thread, so it lands before the new hooks' first event.
 fn reinstall() {
+    replace_hooks(|_| {});
+}
+
+fn watch_key(key: Option<Hotkey>) {
+    replace_hooks(|o| {
+        o.watched_key = key.map(WatchedKey::new);
+        o.gate.reset_key();
+    });
+}
+
+/// Replaces the hooks, with `change` made while there are none.
+fn replace_hooks(change: impl FnOnce(&mut Observer)) {
     OBSERVER.with_borrow_mut(|o| {
         let Some(o) = o else { return };
-        if let Some(old) = o.hook.take() {
-            // Fails only for a hook Windows already removed (C1), which is
-            // the case being recovered from.
-            let _ = unsafe { UnhookWindowsHookEx(old) };
-        }
+        o.unhook();
         o.gate.reset_delivered();
+        change(o);
     });
     // A failed install leaves no hook; the scheduler's idle reinstall retries
     // it, and no burst can start meanwhile because no press is seen.
-    let _ = install();
+    let _ = install_mouse();
+    install_keyboard();
 }
 
 unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -213,22 +330,32 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
         // For HC_ACTION, lparam points at the event's MSLLHOOKSTRUCT.
         let info = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
         if let Some(event) = button_event(wparam.0 as u32, info.dwExtraInfo) {
-            let verdict = OBSERVER.with(|o| {
-                // The callback runs only while this thread waits in
-                // GetMessageW, never inside another borrow, so this borrow
-                // always succeeds; passing is the safe answer if it didn't.
-                let mut o = o.try_borrow_mut().ok()?;
-                let o = o.as_mut()?;
-                let verdict = o.gate.observe(event);
-                (o.tap)(event, verdict);
-                Some(verdict)
-            });
+            let verdict = with_observer(|o| Some(o.observe(event)));
             if verdict == Some(Verdict::Suppress) {
                 return LRESULT(1);
             }
         }
     }
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code == HC_ACTION as i32 {
+        // For HC_ACTION, lparam points at the event's KBDLLHOOKSTRUCT.
+        let info = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
+        if with_observer(|o| o.keyboard_event(info)) == Some(Verdict::Suppress) {
+            return LRESULT(1);
+        }
+    }
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+/// Runs `decide` on this thread's observer. A callback runs only while this
+/// thread waits in GetMessageW, never inside another borrow, so the borrow
+/// always succeeds; no verdict, which passes the event, is the safe answer if
+/// it didn't.
+fn with_observer(decide: impl FnOnce(&mut Observer) -> Option<Verdict>) -> Option<Verdict> {
+    OBSERVER.with(|o| decide(o.try_borrow_mut().ok()?.as_mut()?))
 }
 
 #[cfg(test)]

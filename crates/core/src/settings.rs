@@ -5,7 +5,7 @@ use std::time::Duration;
 use crate::gate::Button;
 
 /// Supported clicks per second (Q1).
-pub const CPS_RANGE: RangeInclusive<u32> = 1..=50;
+pub const CPS_RANGE: RangeInclusive<u32> = 1..=100;
 /// Supported activation delays (Q2).
 pub const ACTIVATION_DELAY_RANGE: RangeInclusive<Duration> =
     Duration::from_millis(50)..=Duration::from_millis(2000);
@@ -178,20 +178,33 @@ impl fmt::Display for AppNameError {
 
 impl std::error::Error for AppNameError {}
 
-/// Which mouse buttons auto-click when held.
+/// What auto-clicks when held: mouse buttons, or a key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ClickButtons {
     Left,
     Both,
     Right,
+    /// The key, while its modifiers are held too. Only the key itself is
+    /// pressed repeatedly. Other modifiers held with it don't matter, so a
+    /// key still works while Shift sprints.
+    Key(Hotkey),
 }
 
 impl ClickButtons {
     pub fn includes(self, button: Button) -> bool {
         match self {
-            ClickButtons::Both => true,
+            ClickButtons::Both => button != Button::Key,
             ClickButtons::Left => button == Button::Left,
             ClickButtons::Right => button == Button::Right,
+            ClickButtons::Key(_) => button == Button::Key,
+        }
+    }
+
+    /// The key that auto-clicks, if it is one that does.
+    pub fn key(self) -> Option<Hotkey> {
+        match self {
+            ClickButtons::Key(key) => Some(key),
+            _ => None,
         }
     }
 }
@@ -224,8 +237,8 @@ impl fmt::Display for SettingsError {
 
 impl std::error::Error for SettingsError {}
 
-/// The toggle hotkey as a platform-neutral description, which a backend
-/// translates to its own key codes when it registers it.
+/// A key and the modifiers held with it, for the toggle hotkey and for the key
+/// that auto-clicks. A backend translates it to its own key codes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Hotkey {
     pub modifiers: Modifiers,
@@ -303,6 +316,13 @@ pub enum Key {
     F22,
     F23,
     F24,
+    Space,
+    Enter,
+    Tab,
+    Up,
+    Down,
+    Left,
+    Right,
 }
 
 #[cfg(test)]
@@ -355,7 +375,7 @@ mod tests {
 
     #[test]
     fn range_ends_are_accepted() {
-        for (cps, delay) in [(1, 50), (50, 2000)] {
+        for (cps, delay) in [(1, 50), (100, 2000)] {
             let s = Settings::new(cps, ms(delay), true, ClickButtons::Left, None).unwrap();
             assert_eq!((s.cps(), s.activation_delay()), (cps, ms(delay)));
         }
@@ -365,7 +385,7 @@ mod tests {
     fn out_of_range_values_are_rejected() {
         let new = |cps, delay| Settings::new(cps, ms(delay), false, ClickButtons::Both, None);
         assert_eq!(new(0, 250), Err(SettingsError::Cps(0)));
-        assert_eq!(new(51, 250), Err(SettingsError::Cps(51)));
+        assert_eq!(new(101, 250), Err(SettingsError::Cps(101)));
         assert_eq!(new(10, 49), Err(SettingsError::ActivationDelay(ms(49))));
         assert_eq!(new(10, 2001), Err(SettingsError::ActivationDelay(ms(2001))));
     }
@@ -376,6 +396,12 @@ mod tests {
         assert!(ClickButtons::Left.includes(Left) && !ClickButtons::Left.includes(Right));
         assert!(ClickButtons::Right.includes(Right) && !ClickButtons::Right.includes(Left));
         assert!(ClickButtons::Both.includes(Left) && ClickButtons::Both.includes(Right));
+        assert!(!ClickButtons::Both.includes(Button::Key));
+        let key = ClickButtons::Key(Hotkey {
+            modifiers: Modifiers::default(),
+            key: Key::E,
+        });
+        assert!(key.includes(Button::Key) && !key.includes(Left) && !key.includes(Right));
     }
 
     #[test]

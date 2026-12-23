@@ -4,7 +4,7 @@ use crate::log::RunInfo;
 
 pub const USAGE: &str = "\
 usage:
-  saw-measure run --cps <1-50> [--jitter] [--delay <50-2000>] [--log <file>]
+  saw-measure run --cps <1-100> [--jitter] [--delay <50-2000>] [--log <file>]
                   [--no-execution-speed-opt-out] [--no-timer-resolution-opt-out]
       Enables at once and logs every click applications receive until Ctrl+C,
       then prints the summary. --jitter turns Jitter on; the delay is in ms.

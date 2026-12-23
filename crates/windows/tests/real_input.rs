@@ -1,11 +1,14 @@
 //! The backend on the real Windows desktop: the hook, `SendInput`, the timer
-//! and `RegisterHotKey`. These move the cursor and click, so they belong on a
+//! and `RegisterHotKey`. These move the cursor, click and
+//! type, so they belong on a
 //! CI runner or a machine nobody is using.
 
 #![cfg(windows)]
 
+use std::io::{BufRead, BufReader};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
 
@@ -14,18 +17,40 @@ use saw_core::{
     Modifiers, Observe, RegisterHotkey, Settings, Source, StdClock, Target, Verdict,
 };
 use saw_windows::{Clicker, HotkeyThread, ThrottlingOptOuts};
-use windows::Win32::Foundation::{LPARAM, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_MOUSE, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOUSE_EVENT_FLAGS,
-    MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEINPUT, RegisterHotKey, SendInput,
-    UnregisterHotKey, VK_F20, VK_F21,
+    INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
+    MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOUSE_EVENT_FLAGS, MOUSEEVENTF_LEFTDOWN,
+    MOUSEEVENTF_LEFTUP, MOUSEINPUT, RegisterHotKey, SendInput, UnregisterHotKey, VIRTUAL_KEY, VK_E,
+    VK_F20, VK_F21, VK_LSHIFT, VK_RSHIFT,
+};
+use windows::Win32::UI::Input::{
+    GetRawInputData, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RID_INPUT,
+    RegisterRawInputDevices,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, MSG,
-    PostThreadMessageW, SetCursorPos, WM_QUIT, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+    CreateWindowExW, DestroyWindow, DispatchMessageW, GetCursorPos, GetForegroundWindow,
+    GetMessageW, GetWindowThreadProcessId, MSG, PostThreadMessageW, RI_KEY_BREAK, SetCursorPos,
+    WM_INPUT, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
 };
 use windows::core::w;
+
+/// Held by each test that has a [`Clicker`]: the hooks see the whole desktop,
+/// so two at once would act on each other's input.
+fn desktop() -> MutexGuard<'static, ()> {
+    static DESKTOP: Mutex<()> = Mutex::new(());
+    DESKTOP.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// This test executable as the one allowed app.
+fn this_app() -> Apps {
+    let exe = std::env::current_exe().unwrap();
+    let mut apps = Apps::default();
+    apps.add(exe.file_name().unwrap().to_str().unwrap())
+        .unwrap();
+    apps
+}
 
 /// Another program's injection, untagged, which the backend must treat as a
 /// physical press (R10).
@@ -43,6 +68,77 @@ fn send_untagged(flags: MOUSE_EVENT_FLAGS) {
     assert_eq!(sent, 1, "SendInput: {}", std::io::Error::last_os_error());
 }
 
+const E_SCAN_CODE: u16 = 0x12;
+
+/// As [`send_untagged`], for a key.
+fn send_untagged_key(key: VIRTUAL_KEY, scan: u16, direction: Direction) {
+    let input = INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: key,
+                wScan: scan,
+                dwFlags: match direction {
+                    Direction::Down => KEYBD_EVENT_FLAGS::default(),
+                    Direction::Up => KEYEVENTF_KEYUP,
+                },
+                ..KEYBDINPUT::default()
+            },
+        },
+    };
+    let sent = unsafe { SendInput(&[input], size_of::<INPUT>() as i32) };
+    assert_eq!(sent, 1, "SendInput: {}", std::io::Error::last_os_error());
+}
+
+fn e(direction: Direction) {
+    send_untagged_key(VK_E, E_SCAN_CODE, direction);
+}
+
+/// What an application learns of a key: from its window messages, and from raw
+/// input, which many games read instead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct KeyReceived {
+    raw: bool,
+    key: u16,
+    scan: u16,
+    direction: Direction,
+}
+
+/// The key event `msg` carries, if any.
+unsafe fn key_received(msg: &MSG) -> Option<KeyReceived> {
+    let direction = |up| if up { Direction::Up } else { Direction::Down };
+    match msg.message {
+        WM_KEYDOWN | WM_KEYUP => Some(KeyReceived {
+            raw: false,
+            key: msg.wParam.0 as u16,
+            scan: (msg.lParam.0 >> 16) as u16 & 0xFF,
+            direction: direction(msg.message == WM_KEYUP),
+        }),
+        WM_INPUT => {
+            let mut input = RAWINPUT::default();
+            let mut size = size_of::<RAWINPUT>() as u32;
+            let read = unsafe {
+                GetRawInputData(
+                    HRAWINPUT(msg.lParam.0 as *mut _),
+                    RID_INPUT,
+                    Some((&raw mut input).cast()),
+                    &mut size,
+                    size_of::<RAWINPUTHEADER>() as u32,
+                )
+            };
+            assert_ne!(read, u32::MAX, "GetRawInputData");
+            let keyboard = unsafe { input.data.keyboard };
+            Some(KeyReceived {
+                raw: true,
+                key: keyboard.VKey,
+                scan: keyboard.MakeCode,
+                direction: direction(u32::from(keyboard.Flags) & RI_KEY_BREAK != 0),
+            })
+        }
+        _ => None,
+    }
+}
+
 /// A topmost window of this process under the cursor, so the target check
 /// sees a target it can read, the test's own executable, and the clicks land
 /// somewhere harmless.
@@ -53,6 +149,15 @@ struct TargetWindow {
 
 impl TargetWindow {
     fn under_cursor() -> TargetWindow {
+        TargetWindow::handling(|_| {}, |_| {})
+    }
+
+    /// Calls `on_created` with the window and `on_message` with each message
+    /// it gets, on the window's thread.
+    fn handling(
+        on_created: impl FnOnce(HWND) + Send + 'static,
+        mut on_message: impl FnMut(&MSG) + Send + 'static,
+    ) -> TargetWindow {
         let (ready_tx, ready) = mpsc::channel();
         let thread = thread::spawn(move || unsafe {
             let mut cursor = Default::default();
@@ -73,9 +178,11 @@ impl TargetWindow {
             )
             .unwrap();
             SetCursorPos(cursor.x, cursor.y).unwrap();
+            on_created(window);
             ready_tx.send(GetCurrentThreadId()).unwrap();
             let mut msg = MSG::default();
             while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+                on_message(&msg);
                 DispatchMessageW(&msg);
             }
             let _ = DestroyWindow(window);
@@ -84,6 +191,106 @@ impl TargetWindow {
             thread_id: ready.recv().unwrap(),
             thread: Some(thread),
         }
+    }
+}
+
+const READY: &str = "key target ready";
+
+/// Not a test: the process [`KeyTarget`] starts. It prints each key event its
+/// window gets until its standard input closes.
+#[test]
+#[ignore = "run by the tests that need it"]
+fn key_target_process() {
+    let _target = TargetWindow::handling(
+        |window| {
+            let keyboard = RAWINPUTDEVICE {
+                usUsagePage: 1,
+                usUsage: 6,
+                hwndTarget: window,
+                ..RAWINPUTDEVICE::default()
+            };
+            unsafe {
+                RegisterRawInputDevices(&[keyboard], size_of::<RAWINPUTDEVICE>() as u32).unwrap();
+            }
+        },
+        |msg| {
+            if let Some(k) = unsafe { key_received(msg) } {
+                let kind = if k.raw { "raw" } else { "message" };
+                println!("{kind} {} {} {:?}", k.key, k.scan, k.direction);
+            }
+        },
+    );
+    println!("{READY}");
+    let _ = std::io::stdin().read_line(&mut String::new());
+}
+
+/// A window that reports the keys it gets, in a process of its own as a game
+/// is: Windows doesn't call a process's own low-level keyboard hook for a
+/// window of that process while it is registered for raw input.
+struct KeyTarget {
+    process: Child,
+    keys: Arc<Mutex<Vec<KeyReceived>>>,
+}
+
+impl KeyTarget {
+    /// Starts it and clicks its window, which gives it the focus.
+    fn focused() -> KeyTarget {
+        let mut process = Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "--nocapture", "key_target_process"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut lines = BufReader::new(process.stdout.take().unwrap()).lines();
+        // The test harness can print on the same line first.
+        assert!(lines.any(|line| line.unwrap().ends_with(READY)));
+        let keys = Arc::new(Mutex::new(Vec::new()));
+        let received = Arc::clone(&keys);
+        thread::spawn(move || {
+            for line in lines.map_while(Result::ok) {
+                let words: Vec<&str> = line.split(' ').collect();
+                if let [kind @ ("raw" | "message"), key, scan, direction] = words[..] {
+                    received.lock().unwrap().push(KeyReceived {
+                        raw: kind == "raw",
+                        key: key.parse().unwrap(),
+                        scan: scan.parse().unwrap(),
+                        direction: if direction == "Up" {
+                            Direction::Up
+                        } else {
+                            Direction::Down
+                        },
+                    });
+                }
+            }
+        });
+        let target = KeyTarget { process, keys };
+        send_untagged(MOUSEEVENTF_LEFTDOWN);
+        send_untagged(MOUSEEVENTF_LEFTUP);
+        thread::sleep(Duration::from_millis(300));
+        let mut foreground = 0;
+        unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut foreground)) };
+        assert_eq!(foreground, target.process.id(), "the target has no focus");
+        target
+    }
+
+    /// Takes the directions received for E since the last call, checking that
+    /// each carried its scan code: through window messages, then raw input.
+    fn take_e(&self) -> [Vec<Direction>; 2] {
+        let keys = std::mem::take(&mut *self.keys.lock().unwrap());
+        [false, true].map(|raw| {
+            keys.iter()
+                .filter(|k| k.raw == raw && k.key == VK_E.0)
+                .inspect(|k| assert_eq!(k.scan, E_SCAN_CODE, "{k:?}"))
+                .map(|k| k.direction)
+                .collect()
+        })
+    }
+}
+
+impl Drop for KeyTarget {
+    fn drop(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
     }
 }
 
@@ -100,13 +307,10 @@ impl Drop for TargetWindow {
 
 #[test]
 fn a_held_button_auto_clicks_through_the_real_hook() {
+    let _desktop = desktop();
     let _target = TargetWindow::under_cursor();
     let observed = Arc::new(Mutex::new(Vec::<(ButtonEvent, Verdict)>::new()));
     let log = Arc::clone(&observed);
-    let exe = std::env::current_exe().unwrap();
-    let mut apps = Apps::default();
-    apps.add(exe.file_name().unwrap().to_str().unwrap())
-        .unwrap();
     let settings = Settings::new(
         20,
         Duration::from_millis(100),
@@ -115,7 +319,7 @@ fn a_held_button_auto_clicks_through_the_real_hook() {
         None,
     )
     .unwrap()
-    .with_apps(apps);
+    .with_apps(this_app());
     let clicker = Clicker::start(
         settings,
         ThrottlingOptOuts::default(),
@@ -166,16 +370,110 @@ fn a_held_button_auto_clicks_through_the_real_hook() {
     assert_eq!(passed.last(), Some(&Direction::Up), "{observed:?}");
 }
 
+fn holding_e(modifiers: Modifiers) -> Clicker {
+    let held = Hotkey {
+        modifiers,
+        key: Key::E,
+    };
+    let settings = Settings::new(
+        100,
+        Duration::from_millis(100),
+        false,
+        ClickButtons::Key(held),
+        None,
+    )
+    .unwrap()
+    .with_apps(this_app());
+    let clicker =
+        Clicker::start(settings, ThrottlingOptOuts::default(), |_| {}, |_, _| {}).unwrap();
+    clicker.controller().set_enabled(true);
+    thread::sleep(Duration::from_millis(200));
+    clicker
+}
+
+#[test]
+fn a_held_key_auto_presses_in_the_foreground_window_despite_its_repeats() {
+    let _desktop = desktop();
+    let target = KeyTarget::focused();
+    let clicker = holding_e(Modifiers::default());
+    target.take_e();
+
+    e(Direction::Down);
+    thread::sleep(Duration::from_millis(300));
+    // A held key repeats its down.
+    for _ in 0..20 {
+        e(Direction::Down);
+        thread::sleep(Duration::from_millis(30));
+    }
+    e(Direction::Up);
+    thread::sleep(Duration::from_millis(200));
+    clicker.shutdown().unwrap();
+
+    for (received, how) in target.take_e().into_iter().zip(["messages", "raw input"]) {
+        let presses = received.iter().filter(|d| **d == Direction::Down).count();
+        eprintln!("{how}: {presses} presses in about 800 ms at 100 CPS");
+        assert!(presses >= 20, "{how}: {received:?}");
+        assert!(
+            received.windows(2).all(|w| w[0] != w[1]),
+            "{how}: {received:?}"
+        );
+        assert_eq!(received.last(), Some(&Direction::Up), "{how}");
+    }
+}
+
+#[test]
+fn a_key_with_a_modifier_auto_presses_only_while_the_modifier_is_held() {
+    let _desktop = desktop();
+    let target = KeyTarget::focused();
+    let clicker = holding_e(Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    });
+    target.take_e();
+    let shift = |direction| send_untagged_key(VK_LSHIFT, 0x2A, direction);
+    let right_shift = |direction| send_untagged_key(VK_RSHIFT, 0x36, direction);
+    let hold = Duration::from_millis(400);
+
+    e(Direction::Down);
+    thread::sleep(hold);
+    e(Direction::Up);
+    thread::sleep(Duration::from_millis(100));
+    for received in target.take_e() {
+        assert_eq!(received, [Direction::Down, Direction::Up], "without Shift");
+    }
+
+    shift(Direction::Down);
+    e(Direction::Down);
+    thread::sleep(hold);
+    target.take_e();
+    right_shift(Direction::Down);
+    right_shift(Direction::Up);
+    thread::sleep(hold);
+    shift(Direction::Up);
+    thread::sleep(Duration::from_millis(100));
+    for received in target.take_e() {
+        assert!(received.len() >= 20, "after the other Shift: {received:?}");
+    }
+    thread::sleep(hold);
+    for received in target.take_e() {
+        assert!(received.is_empty(), "after Shift: {received:?}");
+    }
+    e(Direction::Up);
+    clicker.shutdown().unwrap();
+}
+
 struct Inert;
 
 impl Observe for Inert {
     fn reinstall(&mut self) {}
+
+    fn watch_key(&mut self, _: Option<Hotkey>) {}
 }
 
 impl Inject for Inert {
     fn inject(&mut self, _: Button, _: Direction) {}
 
-    fn target_at_cursor(&mut self) -> Target {
+    fn target(&mut self, _: Button) -> Target {
         Target {
             injectable: false,
             app: None,

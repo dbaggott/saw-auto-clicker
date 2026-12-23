@@ -33,6 +33,8 @@ struct FileIn {
     /// absent: any percentage above zero, up to their limit of 50, means on.
     jitter_percent: Option<toml::Value>,
     buttons: Option<toml::Value>,
+    /// Read when `buttons` is "key".
+    held_key: Option<toml::Value>,
     hotkey: Option<toml::Value>,
     enable_on_startup: Option<toml::Value>,
     /// What versions before 0.5.0 wrote for `enable_on_startup`, read when it
@@ -49,6 +51,8 @@ struct FileOut {
     activation_delay_ms: u32,
     jitter: bool,
     buttons: &'static str,
+    /// Empty unless `buttons` is "key".
+    held_key: String,
     /// Empty for no hotkey.
     hotkey: String,
     enable_on_startup: bool,
@@ -60,10 +64,26 @@ fn button_name(buttons: ClickButtons) -> &'static str {
         ClickButtons::Left => "left",
         ClickButtons::Both => "both",
         ClickButtons::Right => "right",
+        ClickButtons::Key(_) => "key",
     }
 }
 
-fn buttons_named(name: &str) -> Option<ClickButtons> {
+/// The choice `buttons` and `held_key` make together, or why they make none.
+fn buttons(buttons: &toml::Value, held_key: Option<&toml::Value>) -> Result<ClickButtons, String> {
+    if buttons.as_str() == Some("key") {
+        return held_key
+            .and_then(toml::Value::as_str)
+            .ok_or_else(|| "is \"key\", so held_key must be text such as \"E\"".to_string())
+            .and_then(hotkey_text::parse)
+            .map(ClickButtons::Key);
+    }
+    buttons
+        .as_str()
+        .and_then(mouse_buttons_named)
+        .ok_or_else(|| format!("must be \"left\", \"both\", \"right\" or \"key\", got {buttons}"))
+}
+
+fn mouse_buttons_named(name: &str) -> Option<ClickButtons> {
     match name {
         "left" => Some(ClickButtons::Left),
         "both" => Some(ClickButtons::Both),
@@ -157,11 +177,8 @@ fn from_file(file: FileIn) -> Loaded {
     let buttons = pick(
         &mut problems,
         "buttons",
-        file.buttons.map(|v| {
-            v.as_str()
-                .and_then(buttons_named)
-                .ok_or_else(|| format!("must be \"left\", \"both\" or \"right\", got {v}"))
-        }),
+        file.buttons
+            .map(|v| self::buttons(&v, file.held_key.as_ref())),
         defaults.buttons,
     );
     let hotkey = pick(
@@ -174,9 +191,16 @@ fn from_file(file: FileIn) -> Loaded {
             if text.trim().is_empty() {
                 return Ok(None);
             }
-            hotkey_text::parse(text)
-                .and_then(hotkey_text::usable)
-                .map(Some)
+            let hotkey = hotkey_text::parse(text).and_then(hotkey_text::usable)?;
+            if buttons
+                .key()
+                .is_some_and(|held| hotkey_text::conflicts(hotkey, held))
+            {
+                return Err(format!(
+                    "{text} can't use the key that auto-clicks, held_key"
+                ));
+            }
+            Ok(Some(hotkey))
         }),
         defaults.hotkey,
     );
@@ -289,6 +313,10 @@ pub fn save(path: &Path, settings: &Settings, enable_on_startup: bool) -> io::Re
         activation_delay_ms: draft.delay_ms,
         jitter: draft.jitter,
         buttons: button_name(draft.buttons),
+        held_key: draft
+            .buttons
+            .key()
+            .map_or_else(String::new, |k| HotkeyText(k).to_string()),
         hotkey: draft
             .hotkey
             .map_or_else(String::new, |h| HotkeyText(h).to_string()),
@@ -505,6 +533,68 @@ mod tests {
         }
     }
 
+    fn key(modifiers: Modifiers, key: Key) -> Hotkey {
+        Hotkey { modifiers, key }
+    }
+
+    #[test]
+    fn a_held_key_round_trips_alone_and_with_modifiers() {
+        let dir = TempDir::new("held-key");
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        };
+        for (held, text) in [
+            (key(Modifiers::default(), Key::Space), "Space"),
+            (key(shift, Key::E), "Shift+E"),
+        ] {
+            let d = Settings::default();
+            let settings = Settings::new(
+                d.cps(),
+                d.activation_delay(),
+                d.jitter(),
+                ClickButtons::Key(held),
+                None,
+            )
+            .unwrap();
+            save(&dir.file(), &settings, false).unwrap();
+            let file = fs::read_to_string(dir.file()).unwrap();
+            assert!(file.contains("buttons = \"key\""), "{file}");
+            assert!(file.contains(&format!("held_key = \"{text}\"")), "{file}");
+            let loaded = load(&dir.file());
+            assert_eq!(loaded.settings, settings);
+            assert_eq!(loaded.problem, None);
+        }
+    }
+
+    #[test]
+    fn a_missing_or_bad_held_key_falls_back_to_the_default_buttons() {
+        let dir = TempDir::new("held-key-bad");
+        for held in ["", "held_key = 5\n", "held_key = \"Nope\"\n"] {
+            write(&dir.file(), &format!("buttons = \"key\"\n{held}"));
+            let loaded = load(&dir.file());
+            assert_eq!(loaded.settings.buttons(), ClickButtons::Both);
+            let problem = loaded.problem.unwrap();
+            assert!(problem.contains("buttons"), "{problem:?}");
+        }
+    }
+
+    #[test]
+    fn a_hotkey_on_the_held_key_is_dropped_with_a_reason() {
+        let dir = TempDir::new("held-key-conflict");
+        write(
+            &dir.file(),
+            "buttons = \"key\"\nheld_key = \"E\"\nhotkey = \"Ctrl+E\"\n",
+        );
+        let loaded = load(&dir.file());
+        assert_eq!(loaded.settings.hotkey(), None);
+        assert_eq!(
+            loaded.settings.buttons().key(),
+            Some(key(Modifiers::default(), Key::E))
+        );
+        assert!(loaded.problem.unwrap().contains("held_key"));
+    }
+
     #[test]
     fn a_file_that_is_not_toml_is_not_a_first_run() {
         let dir = TempDir::new("garbage-not-first");
@@ -575,7 +665,12 @@ mod tests {
             loaded.settings.activation_delay(),
             Duration::from_millis(600)
         );
-        assert!(loaded.problem.unwrap().contains("cps must be 1–50, got -1"));
+        assert!(
+            loaded
+                .problem
+                .unwrap()
+                .contains("cps must be 1–100, got -1")
+        );
     }
 
     #[test]
@@ -583,7 +678,7 @@ mod tests {
         let dir = TempDir::new("partial");
         write(
             &dir.file(),
-            "cps = 99\nactivation_delay_ms = 600\nbuttons = \"middle\"\nhotkey = \"Ctrl+Nope\"\n",
+            "cps = 101\nactivation_delay_ms = 600\nbuttons = \"middle\"\nhotkey = \"Ctrl+Nope\"\n",
         );
         let loaded = load(&dir.file());
         let d = Settings::default();
@@ -625,12 +720,12 @@ mod tests {
     #[test]
     fn range_ends_are_accepted() {
         let dir = TempDir::new("ends");
-        write(&dir.file(), "cps = 50\nactivation_delay_ms = 50\n");
+        write(&dir.file(), "cps = 100\nactivation_delay_ms = 50\n");
         let loaded = load(&dir.file());
         assert_eq!(loaded.problem, None);
         assert_eq!(
             (loaded.settings.cps(), loaded.settings.activation_delay()),
-            (50, Duration::from_millis(50))
+            (100, Duration::from_millis(50))
         );
     }
 
@@ -659,13 +754,13 @@ mod tests {
         let dir = TempDir::new("apps-bad-entry");
         write(
             &dir.file(),
-            "cps = 99\napps = [\"a.exe\", 3, \"\", \"C:\\\\Games\\\\b.exe\", \"A.EXE\", \"b.exe\"]\n",
+            "cps = 101\napps = [\"a.exe\", 3, \"\", \"C:\\\\Games\\\\b.exe\", \"A.EXE\", \"b.exe\"]\n",
         );
         let loaded = load(&dir.file());
         assert_eq!(loaded.settings.apps(), &apps(&["a.exe", "b.exe"]));
         let problem = loaded.problem.unwrap();
         for part in [
-            "cps must be 1–50",
+            "cps must be 1–100",
             "an entry must be text, got 3",
             "can't be empty",
             "C:\\Games\\b.exe",

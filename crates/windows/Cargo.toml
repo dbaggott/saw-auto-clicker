@@ -1,6 +1,6 @@
 [package]
 name = "saw-windows"
-description = "Windows backend of saw-auto-clicker: low-level mouse hook, input injection, timer and hotkey."
+description = "Windows backend of saw-auto-clicker: low-level input hooks, input injection, timer and hotkey."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

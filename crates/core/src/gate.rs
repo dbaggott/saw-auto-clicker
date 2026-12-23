@@ -1,22 +1,30 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 
 use crate::clock::Clock;
 use crate::scheduler::Input;
 
+/// What the user can hold to auto-click: a mouse button, or the chosen key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Button {
     Left,
     Right,
+    /// The key [`ClickButtons::Key`](crate::ClickButtons::Key) names, without
+    /// its modifiers.
+    Key,
 }
 
 impl Button {
-    pub const ALL: [Button; 2] = [Button::Left, Button::Right];
+    pub const COUNT: usize = 3;
+    pub const ALL: [Button; Button::COUNT] = [Button::Left, Button::Right, Button::Key];
 
-    pub(crate) fn index(self) -> usize {
+    /// This button's place in [`Button::ALL`].
+    pub fn index(self) -> usize {
         match self {
             Button::Left => 0,
             Button::Right => 1,
+            Button::Key => 2,
         }
     }
 }
@@ -67,6 +75,13 @@ struct GateState {
     released: bool,
 }
 
+/// Where every button starts. Released, so a tagged event can never pass
+/// before the first physical press.
+const RELEASED: GateState = GateState {
+    delivered: Delivered::Unknown,
+    released: true,
+};
+
 /// The button gate (D7): decides, for every button event the backend observes,
 /// whether applications receive it, so that a burst always ends with exactly
 /// one final up (R6).
@@ -75,27 +90,52 @@ struct GateState {
 /// [`ButtonGate::observe`] synchronously inside its callback (D2). Taking
 /// `&mut self` keeps every write to gate state on that thread.
 pub struct ButtonGate {
-    buttons: [GateState; 2],
+    buttons: [GateState; Button::COUNT],
+    key_bursting: KeyBursting,
     inbox: Inbox,
 }
 
+/// Whether the key's burst is running, as the scheduler last had it, so the
+/// gate knows whether injections stand in for the key's own repeats.
+#[derive(Clone, Default)]
+pub(crate) struct KeyBursting(Arc<AtomicBool>);
+
+impl KeyBursting {
+    pub(crate) fn set(&self, bursting: bool) {
+        self.0.store(bursting, Ordering::Relaxed);
+    }
+
+    fn get(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
 impl ButtonGate {
-    pub(crate) fn new(inbox: Inbox) -> ButtonGate {
+    pub(crate) fn new(inbox: Inbox, key_bursting: KeyBursting) -> ButtonGate {
         ButtonGate {
-            // Released, so a tagged event can never pass before the first
-            // physical press.
-            buttons: [GateState {
-                delivered: Delivered::Unknown,
-                released: true,
-            }; 2],
+            buttons: [RELEASED; Button::COUNT],
+            key_bursting,
             inbox,
         }
     }
 
     /// Applies D7's rules to one event, queues it for the scheduler thread
     /// without blocking, and returns the verdict for the backend to apply.
+    ///
+    /// A held key repeats its physical down. A repeat is not a press, so it is
+    /// not queued, and it reaches applications except while a burst's
+    /// injections stand in for it.
     pub fn observe(&mut self, event: ButtonEvent) -> Verdict {
         let state = &mut self.buttons[event.button.index()];
+        let key_press = (Button::Key, Source::Physical, Direction::Down);
+        if (event.button, event.source, event.direction) == key_press && !state.released {
+            return if self.key_bursting.get() {
+                Verdict::Suppress
+            } else {
+                state.delivered = Delivered::Down;
+                Verdict::Pass
+            };
+        }
         let verdict = match (event.source, event.direction) {
             (Source::Physical, Direction::Down) => {
                 state.released = false;
@@ -127,6 +167,13 @@ impl ButtonGate {
         verdict
     }
 
+    /// Ends `button`'s burst, or stops one starting, until its next physical
+    /// press. The backend calls this when a modifier the chosen key needs is
+    /// up while the key is down.
+    pub fn interrupt(&mut self, button: Button) {
+        self.inbox.send(Input::Interrupted(button));
+    }
+
     /// Forgets what applications hold for every button, so the next physical
     /// up passes. The backend calls this on the observing thread during
     /// [`Observe::reinstall`](crate::Observe::reinstall), after removing the
@@ -135,6 +182,12 @@ impl ButtonGate {
         for state in &mut self.buttons {
             state.delivered = Delivered::Unknown;
         }
+    }
+
+    /// Forgets the key's hold, because [`Button::Key`] is another key from now
+    /// on.
+    pub fn reset_key(&mut self) {
+        self.buttons[Button::Key.index()] = RELEASED;
     }
 }
 
@@ -168,11 +221,15 @@ mod tests {
     use crate::clock::StdClock;
 
     fn gate() -> (ButtonGate, Receiver<Input>) {
+        let (gate, rx, _) = gate_and_bursting();
+        (gate, rx)
+    }
+
+    fn gate_and_bursting() -> (ButtonGate, Receiver<Input>, KeyBursting) {
         let (tx, rx) = mpsc::channel();
-        (
-            ButtonGate::new(Inbox::new(tx, Arc::new(StdClock::new()))),
-            rx,
-        )
+        let bursting = KeyBursting::default();
+        let inbox = Inbox::new(tx, Arc::new(StdClock::new()));
+        (ButtonGate::new(inbox, bursting.clone()), rx, bursting)
     }
 
     fn event(direction: Direction, source: Source) -> ButtonEvent {
@@ -263,6 +320,51 @@ mod tests {
             source: Tagged,
         };
         assert_eq!(gate.observe(right_tag), Suppress);
+    }
+
+    fn key(direction: Direction, source: Source) -> ButtonEvent {
+        ButtonEvent {
+            button: Button::Key,
+            direction,
+            source,
+        }
+    }
+
+    #[test]
+    fn a_keys_repeats_pass_except_during_a_burst_and_are_never_queued() {
+        let (mut gate, rx, bursting) = gate_and_bursting();
+        let events = [
+            (false, key(Down, Physical), Pass),
+            (false, key(Down, Physical), Pass),
+            (true, key(Up, Tagged), Pass),
+            (true, key(Down, Physical), Suppress),
+            // The burst ended on an up, so the repeat is what applications
+            // hold, and the release must reach them.
+            (false, key(Down, Physical), Pass),
+            (false, key(Up, Physical), Pass),
+            (false, key(Down, Physical), Pass),
+        ];
+        for (i, (in_burst, event, verdict)) in events.into_iter().enumerate() {
+            bursting.set(in_burst);
+            assert_eq!(gate.observe(event), verdict, "event {i}");
+        }
+        let physical_downs = rx
+            .try_iter()
+            .filter(|i| matches!(i, Input::Observed(e) if *e == key(Down, Physical)))
+            .count();
+        assert_eq!(physical_downs, 2);
+    }
+
+    #[test]
+    fn a_held_keys_next_down_is_a_press_only_once_the_key_is_another() {
+        let (mut gate, rx) = gate();
+        gate.observe(key(Down, Physical));
+        gate.reset_delivered();
+        gate.observe(key(Down, Physical));
+        assert_eq!(rx.try_iter().count(), 1);
+        gate.reset_key();
+        gate.observe(key(Down, Physical));
+        assert_eq!(rx.try_iter().count(), 1);
     }
 
     #[test]

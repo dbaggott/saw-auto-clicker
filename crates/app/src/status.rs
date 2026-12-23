@@ -61,19 +61,17 @@ pub const STARTED_ENABLED_NOTICE: &str = "SAW Auto-Clicker is running and is ena
 /// not a started one.
 #[derive(Debug, Default)]
 pub struct BurstWatch {
-    pressed_without_burst: [bool; 2],
+    pressed_without_burst: [bool; Button::COUNT],
 }
 
 impl BurstWatch {
     /// Whether `event` is the first injection of a burst.
     pub fn burst_started(&mut self, event: ButtonEvent, verdict: Verdict) -> bool {
-        let pending = &mut self.pressed_without_burst[match event.button {
-            Button::Left => 0,
-            Button::Right => 1,
-        }];
+        let pending = &mut self.pressed_without_burst[event.button.index()];
         match (event.source, event.direction) {
             (Source::Physical, Direction::Down) => {
-                *pending = true;
+                // A held key's repeats are suppressed once its burst starts.
+                *pending |= verdict == Verdict::Pass;
                 false
             }
             (Source::Physical, Direction::Up) => {
@@ -178,6 +176,18 @@ mod tests {
         assert!(!watch.burst_started(event(b, Down, Tagged), Verdict::Pass));
         assert!(!watch.burst_started(event(b, Up, Tagged), Verdict::Pass));
         assert!(!watch.burst_started(event(b, Up, Physical), Verdict::Pass));
+    }
+
+    #[test]
+    fn a_keys_repeats_during_a_burst_start_no_other() {
+        use Direction::*;
+        use Source::*;
+        let mut watch = BurstWatch::default();
+        let b = Button::Key;
+        watch.burst_started(event(b, Down, Physical), Verdict::Pass);
+        assert!(watch.burst_started(event(b, Up, Tagged), Verdict::Pass));
+        watch.burst_started(event(b, Down, Physical), Verdict::Suppress);
+        assert!(!watch.burst_started(event(b, Down, Tagged), Verdict::Pass));
     }
 
     #[test]

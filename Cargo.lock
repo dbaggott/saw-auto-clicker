@@ -2794,7 +2794,7 @@ dependencies = [
 
 [[package]]
 name = "saw-app"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "eframe",
  "ico",
@@ -2810,14 +2810,14 @@ dependencies = [
 
 [[package]]
 name = "saw-core"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "fastrand",
 ]
 
 [[package]]
 name = "saw-measure"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "saw-core",
  "saw-windows",
@@ -2826,7 +2826,7 @@ dependencies = [
 
 [[package]]
 name = "saw-windows"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "saw-core",
  "windows",
