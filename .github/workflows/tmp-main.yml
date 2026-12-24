@@ -1,0 +1,29 @@
+name: tmp-main
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  loop:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p saw-windows --test real_input --no-run --locked
+      - shell: pwsh
+        run: |
+          $bad = 0
+          for ($i = 0; $i -lt 50; $i++) {
+            $out = cargo test -q -p saw-windows --test real_input --locked a_held_key_auto_presses 2>&1 | Out-String
+            if ($LASTEXITCODE -ne 0) { $bad++; $m = [regex]::Match($out, 'panicked[\s\S]*'); $t = $m.Value; "FAILRUN head: $($t.Substring(0, [Math]::Min(120, $t.Length)))"; $e = [regex]::Matches($t, '\b(Down|Up)\b'); "FAILRUN tail: $(($e | Select-Object -Last 8 | ForEach-Object Value) -join ' ')" }
+          }
+          "FAILRUN total: $bad of 50"
+          exit 0
