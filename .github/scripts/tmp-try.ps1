@@ -7,6 +7,9 @@ public static class U {
   [DllImport("user32.dll")] public static extern void mouse_event(uint flags, int x, int y, uint data, UIntPtr extra);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int t, uint flags);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [StructLayout(LayoutKind.Sequential)] public struct R { public int L, T, Rt, B; }
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out R r);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
 }
 '@
@@ -25,10 +28,15 @@ function Start-App($toml) {
   Set-Content $config $toml
   $script:p = Start-Process target\debug\saw-app.exe -PassThru
   for ($i = 0; $i -lt 60; $i++) { Start-Sleep -Milliseconds 500; $p.Refresh(); if ($p.MainWindowHandle -ne 0) { break } }
-  Start-Sleep 2
-  [U]::SetWindowPos($p.MainWindowHandle, [IntPtr]::Zero, 238, 0, 0, 0, 1) | Out-Null
-  [U]::SetForegroundWindow($p.MainWindowHandle) | Out-Null
-  Start-Sleep 1
+  for ($i = 0; $i -lt 20; $i++) {
+    Start-Sleep 1; $p.Refresh(); $h = $p.MainWindowHandle
+    [U]::SetWindowPos($h, [IntPtr]::Zero, 238, 0, 0, 0, 1) | Out-Null
+    [U]::SetForegroundWindow($h) | Out-Null
+    Start-Sleep 1
+    $r = New-Object U+R; [U]::GetWindowRect($h, [ref]$r) | Out-Null
+    if ($r.T -eq 0 -and $r.B -gt 500 -and [U]::GetForegroundWindow() -eq $h) { break }
+  }
+  "started: title '$($p.MainWindowTitle)' top $($r.T) bottom $($r.B) foreground $([U]::GetForegroundWindow() -eq $h) after $i"
 }
 function Stop-App { $p.Kill(); $p.WaitForExit(); Start-Sleep 1 }
 function Click($x, $y) {
@@ -63,7 +71,7 @@ foreach ($k in @(
 Stop-App
 
 Start-App $base
-ClickKey; ClickKey; Press 0x51 0x10 0; Saved 'held_key = "E"' 'a second click cancels'
+ClickKey; Shot '5a-one-click'; ClickKey; Shot '5b-two-clicks'; Press 0x51 0x10 0; Shot '5c-q'; Saved 'held_key = "E"' 'a second click cancels'
 ClickKey; Click 655 307; Press 0x31 0x02 0; Press 0x35 0x06 0; Press 0x0D 0x1C 0; Shot '5-typed-speed'
 Saved 'held_key = "E"' 'typing a speed instead cancels'
 Stop-App
