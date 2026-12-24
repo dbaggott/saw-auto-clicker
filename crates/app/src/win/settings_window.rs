@@ -48,6 +48,8 @@ const CLICKS_HELP: &str = "What auto-clicks when held down: mouse buttons, or a 
 const HELD_KEY_HELP: &str = "The key that is pressed repeatedly while you hold it down. Click it, \
 then press the key you want. With Ctrl, Alt, Shift or Win selected, hold those down first.";
 const PRESS_A_KEY: &str = "Press a key…";
+/// How soon the key pressed shows.
+const CAPTURE_POLL: Duration = Duration::from_millis(30);
 const MODIFIER_IS_HELD_KEY: &str = "This is already the key to hold.";
 const KEY_IN_USE_BY_CLICKS: &str = "This key auto-clicks when held down.";
 /// The key offered first when a key is chosen to auto-click.
@@ -594,7 +596,7 @@ fn modifier_buttons(ui: &mut egui::Ui, m: &mut Modifiers, taken: Option<Key>, wh
 /// one pressed. Clicking again or anywhere else, or leaving the window, stops
 /// waiting.
 fn key_to_hold(ui: &mut egui::Ui, key: Key, capture: &mut Option<KeyCapture>) -> Option<Key> {
-    let pressed = capture.as_mut().and_then(KeyCapture::poll);
+    let pressed = capture.as_ref().and_then(KeyCapture::pressed);
     if pressed.is_some() || !ui.input(|i| i.focused) {
         *capture = None;
     }
@@ -617,7 +619,7 @@ fn key_to_hold(ui: &mut egui::Ui, key: Key, capture: &mut Option<KeyCapture>) ->
     if capture.is_some() {
         // With the focus, Space or Enter would click the button too.
         button.surrender_focus();
-        ui.ctx().request_repaint();
+        ui.ctx().request_repaint_after(CAPTURE_POLL);
     }
     pressed
 }
