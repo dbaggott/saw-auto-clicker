@@ -69,7 +69,7 @@ impl Observer {
 
     /// The verdict on a keyboard event, or `None` when it is not the gate's.
     fn keyboard_event(&mut self, info: &KBDLLHOOKSTRUCT) -> Option<Verdict> {
-        let watched = self.watched_key.as_ref()?;
+        let watched = self.watched_key.as_mut()?;
         let direction = if info.flags.contains(LLKHF_UP) {
             Direction::Up
         } else {
@@ -82,7 +82,8 @@ impl Observer {
             // input of a real press don't.
             extended: info.flags.contains(LLKHF_EXTENDED) && key != VK_RSHIFT,
         };
-        match watched.sees(key, scan, self.scan.get(), direction)? {
+        let source = source_of(info.dwExtraInfo);
+        match watched.sees(key, scan, source, direction)? {
             Seen::ModifierUp { twin } => {
                 if !held(twin) {
                     self.gate.interrupt(Button::Key);
@@ -90,7 +91,6 @@ impl Observer {
                 None
             }
             Seen::Key(direction) => {
-                let source = source_of(info.dwExtraInfo);
                 let pressed = (source, direction) == (Source::Physical, Direction::Down);
                 let interrupted = pressed && !watched.modifiers_held();
                 if pressed {

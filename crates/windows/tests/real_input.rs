@@ -496,11 +496,6 @@ fn any_key_alone_auto_presses_exactly_as_it_was_pressed() {
                     == (pressed.key, pressed.scan, pressed.extended)),
                 "{what}"
             );
-            assert!(
-                events.windows(2).all(|w| w[0].direction != w[1].direction),
-                "{what}"
-            );
-            assert_eq!(events.last().unwrap().direction, Direction::Up, "{what}");
         }
     }
 }

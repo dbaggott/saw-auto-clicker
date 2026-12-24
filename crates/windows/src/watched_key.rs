@@ -3,7 +3,7 @@
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use saw_core::{Direction, Hotkey, Modifiers};
+use saw_core::{Direction, Hotkey, Modifiers, Source};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VIRTUAL_KEY, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU,
     VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
@@ -23,13 +23,16 @@ pub(crate) enum Seen {
     },
 }
 
-/// The scan code of the Left Ctrl that Windows adds to each AltGr press and
-/// release, on layouts that have AltGr. Observed, not documented.
-const ALTGR_CTRL: u16 = 0x21D;
+/// Marks the scan code of an event Windows makes up: the Left Ctrl it adds to
+/// AltGr, and the Shifts it adds around a numpad key pressed under Shift. As
+/// AutoHotkey's source has it; Microsoft doesn't document it.
+const MADE_UP: u16 = 0x200;
 
 pub(crate) struct WatchedKey {
     key: VIRTUAL_KEY,
     modifiers: Modifiers,
+    /// The physical key held down as the watched key, if one is.
+    hold: Option<ScanCode>,
 }
 
 impl WatchedKey {
@@ -37,24 +40,32 @@ impl WatchedKey {
         WatchedKey {
             key: virtual_key(hotkey.key),
             modifiers: hotkey.modifiers,
+            hold: None,
         }
     }
 
-    /// What an event of `key`, from the physical key `scan`, means. `pressed`
-    /// is the physical key the last press came from, whose release counts
-    /// whatever its virtual key: Shift pressed meanwhile turns a numpad digit
-    /// into a navigation key.
+    /// What an event of `key`, from the physical key `scan`, means. The key
+    /// that started a hold ends it whatever its virtual key by then: Shift
+    /// pressed meanwhile turns a numpad digit into a navigation key.
     pub(crate) fn sees(
-        &self,
+        &mut self,
         key: VIRTUAL_KEY,
         scan: ScanCode,
-        pressed: ScanCode,
+        source: Source,
         direction: Direction,
     ) -> Option<Seen> {
+        let physical = source == Source::Physical;
         if key == self.key {
-            return (scan.code != ALTGR_CTRL).then_some(Seen::Key(direction));
+            if physical && scan.code & MADE_UP != 0 {
+                return None;
+            }
+            if physical {
+                self.hold = (direction == Direction::Down).then_some(scan);
+            }
+            return Some(Seen::Key(direction));
         }
-        if scan == pressed && scan.code != 0 && direction == Direction::Up {
+        if physical && direction == Direction::Up && self.hold == Some(scan) {
+            self.hold = None;
             return Some(Seen::Key(direction));
         }
         let m = self.modifiers;
@@ -126,10 +137,11 @@ mod tests {
 
     use super::*;
     use Direction::{Down, Up};
+    use Source::{Physical, Tagged};
 
     #[test]
     fn only_the_key_and_the_release_of_its_modifiers_are_seen() {
-        let watched = WatchedKey::new(Hotkey {
+        let mut watched = WatchedKey::new(Hotkey {
             modifiers: Modifiers {
                 shift: true,
                 ..Modifiers::default()
@@ -147,7 +159,7 @@ mod tests {
             (VK_F, Up, None),
         ] {
             assert_eq!(
-                watched.sees(key, scan(1), scan(2), direction),
+                watched.sees(key, scan(1), Physical, direction),
                 seen,
                 "{key:?} {direction:?}"
             );
@@ -168,34 +180,54 @@ mod tests {
         })
     }
 
+    const NUMPAD_7: ScanCode = ScanCode {
+        code: 0x47,
+        extended: false,
+    };
+
     #[test]
     fn a_numpad_digit_released_under_shift_is_still_released() {
-        let watched = alone(Key::Code(VK_NUMPAD7.0 as u8));
-        let numpad_7 = scan(0x47);
-        assert_eq!(
-            watched.sees(VK_HOME, numpad_7, numpad_7, Up),
-            Some(Seen::Key(Up))
-        );
+        let mut watched = alone(Key::Code(VK_NUMPAD7.0 as u8));
+        watched.sees(VK_NUMPAD7, NUMPAD_7, Physical, Down);
         let home = ScanCode {
             extended: true,
-            ..numpad_7
+            ..NUMPAD_7
         };
-        assert_eq!(watched.sees(VK_HOME, home, numpad_7, Up), None);
-        assert_eq!(watched.sees(VK_HOME, numpad_7, numpad_7, Down), None);
+        assert_eq!(watched.sees(VK_HOME, home, Physical, Up), None);
+        assert_eq!(watched.sees(VK_HOME, NUMPAD_7, Physical, Down), None);
+        // The app's own presses don't end the hold.
+        watched.sees(VK_NUMPAD7, NUMPAD_7, Tagged, Up);
+        assert_eq!(
+            watched.sees(VK_HOME, NUMPAD_7, Physical, Up),
+            Some(Seen::Key(Up))
+        );
     }
 
     #[test]
-    fn the_ctrl_that_altgr_adds_is_not_left_ctrl() {
-        let watched = alone(Key::LeftCtrl);
-        for direction in [Down, Up] {
-            assert_eq!(
-                watched.sees(VK_LCONTROL, scan(ALTGR_CTRL), scan(0x1D), direction),
-                None
-            );
-            assert_eq!(
-                watched.sees(VK_LCONTROL, scan(0x1D), scan(0x1D), direction),
-                Some(Seen::Key(direction))
-            );
+    fn with_nothing_held_another_keys_release_is_its_own() {
+        let mut watched = alone(Key::Code(VK_NUMPAD7.0 as u8));
+        assert_eq!(watched.sees(VK_HOME, NUMPAD_7, Physical, Up), None);
+        watched.sees(VK_NUMPAD7, NUMPAD_7, Physical, Down);
+        watched.sees(VK_NUMPAD7, NUMPAD_7, Physical, Up);
+        assert_eq!(watched.sees(VK_HOME, NUMPAD_7, Physical, Up), None);
+    }
+
+    #[test]
+    fn made_up_modifiers_are_not_the_key() {
+        for (key, vk, code) in [
+            (Key::LeftCtrl, VK_LCONTROL, 0x1D),
+            (Key::LeftShift, VK_LSHIFT, 0x2A),
+            (Key::RightShift, VK_RSHIFT, 0x36),
+        ] {
+            let mut watched = alone(key);
+            for direction in [Down, Up] {
+                let made_up = scan(code | MADE_UP);
+                assert_eq!(watched.sees(vk, made_up, Physical, direction), None);
+                assert_eq!(
+                    watched.sees(vk, scan(code), Physical, direction),
+                    Some(Seen::Key(direction))
+                );
+            }
         }
     }
 
