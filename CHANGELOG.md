@@ -2,6 +2,13 @@
 
 Each release's notes are its section here. CI fails when the workspace version in `Cargo.toml` has no section, so bumping the version means writing one.
 
+## v2.2.0
+
+- The key to auto-press can now be any key on your keyboard, including Ctrl, Alt or Shift on its own. In Settings, with Clicks set to Key, click the button showing the key and press the one you want. The left and right Ctrl, Alt, Shift and Win keys count as different keys.
+- The key to auto-press can't be part of the toggle hotkey. To auto-press Ctrl when your hotkey is Ctrl+Alt+F8, change the hotkey first, for example to F8, and let go of Ctrl before pressing it.
+- Letting go of an auto-pressed key at the wrong instant could, very rarely, leave it stuck down until you pressed it again. The app now releases it again when that can happen.
+- If you go back to an older version after choosing one of the new keys, it auto-clicks with both mouse buttons instead until you choose again.
+
 ## v2.1.0
 
 - The app can auto-press a key instead of clicking the mouse. In Settings, set Clicks to Key and choose the key, with Ctrl, Alt, Shift or Win if you like. Hold it down in an allowed application and it is pressed repeatedly, with the same speed, delay and Jitter as clicks.

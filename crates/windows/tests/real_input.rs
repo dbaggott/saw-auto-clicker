@@ -20,10 +20,11 @@ use saw_windows::{Clicker, HotkeyThread, ThrottlingOptOuts};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
-    MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOUSE_EVENT_FLAGS, MOUSEEVENTF_LEFTDOWN,
-    MOUSEEVENTF_LEFTUP, MOUSEINPUT, RegisterHotKey, SendInput, UnregisterHotKey, VIRTUAL_KEY, VK_E,
-    VK_F20, VK_F21, VK_LSHIFT, VK_RSHIFT,
+    INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT,
+    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
+    MOD_SHIFT, MOUSE_EVENT_FLAGS, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEINPUT,
+    RegisterHotKey, SendInput, UnregisterHotKey, VIRTUAL_KEY, VK_E, VK_F20, VK_F21, VK_LSHIFT,
+    VK_RSHIFT,
 };
 use windows::Win32::UI::Input::{
     GetRawInputData, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RID_INPUT,
@@ -31,8 +32,9 @@ use windows::Win32::UI::Input::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, DispatchMessageW, GetCursorPos, GetForegroundWindow,
-    GetMessageW, GetWindowThreadProcessId, MSG, PostThreadMessageW, RI_KEY_BREAK, SetCursorPos,
-    WM_INPUT, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+    GetMessageW, GetWindowThreadProcessId, MSG, PostThreadMessageW, RI_KEY_BREAK, RI_KEY_E0,
+    SetCursorPos, WM_INPUT, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
 };
 use windows::core::w;
 
@@ -72,6 +74,20 @@ const E_SCAN_CODE: u16 = 0x12;
 
 /// As [`send_untagged`], for a key.
 fn send_untagged_key(key: VIRTUAL_KEY, scan: u16, direction: Direction) {
+    send_key_input(key, scan, KEYBD_EVENT_FLAGS::default(), direction);
+}
+
+/// A key by its scan code alone, leaving Windows to find the virtual key as it
+/// does for a keyboard's.
+fn send_scan_code(scan: u16, extended: bool, direction: Direction) {
+    let mut flags = KEYEVENTF_SCANCODE;
+    if extended {
+        flags |= KEYEVENTF_EXTENDEDKEY;
+    }
+    send_key_input(VIRTUAL_KEY(0), scan, flags, direction);
+}
+
+fn send_key_input(key: VIRTUAL_KEY, scan: u16, flags: KEYBD_EVENT_FLAGS, direction: Direction) {
     let input = INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
@@ -79,8 +95,8 @@ fn send_untagged_key(key: VIRTUAL_KEY, scan: u16, direction: Direction) {
                 wVk: key,
                 wScan: scan,
                 dwFlags: match direction {
-                    Direction::Down => KEYBD_EVENT_FLAGS::default(),
-                    Direction::Up => KEYEVENTF_KEYUP,
+                    Direction::Down => flags,
+                    Direction::Up => flags | KEYEVENTF_KEYUP,
                 },
                 ..KEYBDINPUT::default()
             },
@@ -101,6 +117,7 @@ struct KeyReceived {
     raw: bool,
     key: u16,
     scan: u16,
+    extended: bool,
     direction: Direction,
 }
 
@@ -108,11 +125,12 @@ struct KeyReceived {
 unsafe fn key_received(msg: &MSG) -> Option<KeyReceived> {
     let direction = |up| if up { Direction::Up } else { Direction::Down };
     match msg.message {
-        WM_KEYDOWN | WM_KEYUP => Some(KeyReceived {
+        WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP => Some(KeyReceived {
             raw: false,
             key: msg.wParam.0 as u16,
             scan: (msg.lParam.0 >> 16) as u16 & 0xFF,
-            direction: direction(msg.message == WM_KEYUP),
+            extended: msg.lParam.0 >> 24 & 1 != 0,
+            direction: direction(matches!(msg.message, WM_KEYUP | WM_SYSKEYUP)),
         }),
         WM_INPUT => {
             let mut input = RAWINPUT::default();
@@ -132,6 +150,7 @@ unsafe fn key_received(msg: &MSG) -> Option<KeyReceived> {
                 raw: true,
                 key: keyboard.VKey,
                 scan: keyboard.MakeCode,
+                extended: u32::from(keyboard.Flags) & RI_KEY_E0 != 0,
                 direction: direction(u32::from(keyboard.Flags) & RI_KEY_BREAK != 0),
             })
         }
@@ -216,7 +235,10 @@ fn key_target_process() {
         |msg| {
             if let Some(k) = unsafe { key_received(msg) } {
                 let kind = if k.raw { "raw" } else { "message" };
-                println!("{kind} {} {} {:?}", k.key, k.scan, k.direction);
+                println!(
+                    "{kind} {} {} {} {:?}",
+                    k.key, k.scan, k.extended, k.direction
+                );
             }
         },
     );
@@ -249,11 +271,12 @@ impl KeyTarget {
         thread::spawn(move || {
             for line in lines.map_while(Result::ok) {
                 let words: Vec<&str> = line.split(' ').collect();
-                if let [kind @ ("raw" | "message"), key, scan, direction] = words[..] {
+                if let [kind @ ("raw" | "message"), key, scan, extended, direction] = words[..] {
                     received.lock().unwrap().push(KeyReceived {
                         raw: kind == "raw",
                         key: key.parse().unwrap(),
                         scan: scan.parse().unwrap(),
+                        extended: extended.parse().unwrap(),
                         direction: if direction == "Up" {
                             Direction::Up
                         } else {
@@ -273,10 +296,15 @@ impl KeyTarget {
         target
     }
 
+    /// Takes every key event received since the last call.
+    fn take(&self) -> Vec<KeyReceived> {
+        std::mem::take(&mut *self.keys.lock().unwrap())
+    }
+
     /// Takes the directions received for E since the last call, checking that
     /// each carried its scan code: through window messages, then raw input.
     fn take_e(&self) -> [Vec<Direction>; 2] {
-        let keys = std::mem::take(&mut *self.keys.lock().unwrap());
+        let keys = self.take();
         [false, true].map(|raw| {
             keys.iter()
                 .filter(|k| k.raw == raw && k.key == VK_E.0)
@@ -371,10 +399,13 @@ fn a_held_button_auto_clicks_through_the_real_hook() {
 }
 
 fn holding_e(modifiers: Modifiers) -> Clicker {
-    let held = Hotkey {
+    holding(Hotkey {
         modifiers,
         key: Key::E,
-    };
+    })
+}
+
+fn holding(held: Hotkey) -> Clicker {
     let settings = Settings::new(
         100,
         Duration::from_millis(100),
@@ -389,6 +420,17 @@ fn holding_e(modifiers: Modifiers) -> Clicker {
     clicker.controller().set_enabled(true);
     thread::sleep(Duration::from_millis(200));
     clicker
+}
+
+/// Each press is released, the last one included. A second release in a row is
+/// allowed: the app adds one when its last press may overtake the user's.
+fn assert_ends_released(received: &[Direction], what: &str) {
+    let down = Direction::Down;
+    assert!(
+        received.windows(2).all(|w| w != [down, down]),
+        "{what}: {received:?}"
+    );
+    assert_eq!(received.last(), Some(&Direction::Up), "{what}");
 }
 
 #[test]
@@ -413,11 +455,57 @@ fn a_held_key_auto_presses_in_the_foreground_window_despite_its_repeats() {
         let presses = received.iter().filter(|d| **d == Direction::Down).count();
         eprintln!("{how}: {presses} presses in about 800 ms at 100 CPS");
         assert!(presses >= 20, "{how}: {received:?}");
-        assert!(
-            received.windows(2).all(|w| w[0] != w[1]),
-            "{how}: {received:?}"
-        );
-        assert_eq!(received.last(), Some(&Direction::Up), "{how}");
+        assert_ends_released(&received, how);
+    }
+}
+
+/// Left and right Win are left out: a tap of either opens the Start menu, which
+/// takes the focus.
+#[test]
+fn any_key_alone_auto_presses_exactly_as_it_was_pressed() {
+    let _desktop = desktop();
+    let target = KeyTarget::focused();
+    let semicolon = Key::Code(0xBA);
+    let caps_lock = Key::Code(0x14);
+    let numpad_divide = Key::Code(0x6F);
+    for (key, scan, extended) in [
+        (Key::LeftCtrl, 0x1D, false),
+        (Key::RightCtrl, 0x1D, true),
+        (Key::LeftShift, 0x2A, false),
+        (Key::RightShift, 0x36, false),
+        (Key::LeftAlt, 0x38, false),
+        (Key::RightAlt, 0x38, true),
+        (semicolon, 0x27, false),
+        (caps_lock, 0x3A, false),
+        (numpad_divide, 0x35, true),
+    ] {
+        let clicker = holding(Hotkey {
+            modifiers: Modifiers::default(),
+            key,
+        });
+        target.take();
+        send_scan_code(scan, extended, Direction::Down);
+        thread::sleep(Duration::from_millis(500));
+        send_scan_code(scan, extended, Direction::Up);
+        thread::sleep(Duration::from_millis(200));
+        clicker.shutdown().unwrap();
+
+        let received = target.take();
+        for raw in [false, true] {
+            let events: Vec<_> = received.iter().filter(|k| k.raw == raw).collect();
+            let what = format!("{key:?}, raw input {raw}: {events:?}");
+            let presses = events.iter().filter(|k| k.direction == Direction::Down);
+            assert!(presses.count() >= 10, "{what}");
+            // The first is the press itself, which the rest repeat.
+            let pressed = events[0];
+            assert!(
+                events.iter().all(|k| (k.key, k.scan, k.extended)
+                    == (pressed.key, pressed.scan, pressed.extended)),
+                "{what}"
+            );
+            let directions: Vec<_> = events.iter().map(|k| k.direction).collect();
+            assert_ends_released(&directions, &what);
+        }
     }
 }
 

@@ -2,11 +2,13 @@
 //! stores the toggle hotkey and the key that auto-clicks, and how the settings
 //! window and its messages show them.
 
+use std::borrow::Cow;
 use std::fmt;
 
 use saw_core::{Hotkey, Key, Modifiers};
 
-/// Every key a hotkey can use, in the order the settings window lists them.
+/// Every key the toggle hotkey can use, in the order the settings window lists
+/// them.
 pub const KEYS: [(Key, &str); 67] = [
     (Key::F1, "F1"),
     (Key::F2, "F2"),
@@ -77,11 +79,43 @@ pub const KEYS: [(Key, &str); 67] = [
     (Key::Right, "Right arrow"),
 ];
 
-pub fn key_name(key: Key) -> &'static str {
+/// The keys that only the key that auto-clicks can be, besides
+/// [`Key::Code`]'s.
+const MODIFIER_KEYS: [(Key, &str); 8] = [
+    (Key::LeftCtrl, "Left Ctrl"),
+    (Key::RightCtrl, "Right Ctrl"),
+    (Key::LeftAlt, "Left Alt"),
+    (Key::RightAlt, "Right Alt"),
+    (Key::LeftShift, "Left Shift"),
+    (Key::RightShift, "Right Shift"),
+    (Key::LeftMeta, "Left Win"),
+    (Key::RightMeta, "Right Win"),
+];
+
+/// Starts the name of a [`Key::Code`], which its number ends.
+const CODE_PREFIX: &str = "key ";
+
+pub fn key_name(key: Key) -> Cow<'static, str> {
+    if let Key::Code(code) = key {
+        return format!("Key {code}").into();
+    }
     KEYS.iter()
+        .chain(&MODIFIER_KEYS)
         .find(|(k, _)| *k == key)
-        .map(|(_, name)| *name)
-        .expect("KEYS lists every Key")
+        .map(|(_, name)| Cow::Borrowed(*name))
+        .expect("the lists hold every other Key")
+}
+
+fn key_named(name: &str) -> Option<Key> {
+    let listed = KEYS
+        .iter()
+        .chain(&MODIFIER_KEYS)
+        .find(|(_, n)| n.eq_ignore_ascii_case(name))
+        .map(|(key, _)| *key);
+    listed.or_else(|| {
+        let code = name.to_ascii_lowercase();
+        code.strip_prefix(CODE_PREFIX)?.parse().ok().map(Key::Code)
+    })
 }
 
 /// Displays a hotkey as `Ctrl+Alt+Shift+Win+<key>`, naming only the
@@ -101,7 +135,7 @@ impl fmt::Display for HotkeyText {
                 write!(f, "{name}+")?;
             }
         }
-        f.write_str(key_name(self.0.key))
+        f.write_str(&key_name(self.0.key))
     }
 }
 
@@ -125,23 +159,29 @@ pub fn parse(text: &str) -> Result<Hotkey, String> {
             *flag = true;
             continue;
         }
-        let found = KEYS
-            .iter()
-            .find(|(_, name)| name.eq_ignore_ascii_case(part))
-            .map(|(k, _)| *k)
-            .ok_or_else(|| format!("{part:?} is not a key that can be used"))?;
+        let found =
+            key_named(part).ok_or_else(|| format!("{part:?} is not a key that can be used"))?;
         if key.replace(found).is_some() {
             return Err(format!("{text:?} names more than one key"));
         }
     }
     let key = key.ok_or_else(|| format!("{text:?} names no key"))?;
+    if modifiers.include(key) {
+        return Err(format!("{text:?} names the same modifier twice"));
+    }
     Ok(Hotkey { modifiers, key })
 }
 
-/// Refuses a toggle hotkey on any key but a function key without Ctrl, Alt or
-/// Win: registered alone or with only Shift, it would take that key away from
-/// typing in every app.
+/// Refuses a toggle hotkey on a key that isn't one of [`KEYS`], and on any but
+/// a function key without Ctrl, Alt or Win: registered alone or with only
+/// Shift, it would take that key away from typing in every app.
 pub fn usable(hotkey: Hotkey) -> Result<Hotkey, String> {
+    if !KEYS.iter().any(|(key, _)| *key == hotkey.key) {
+        return Err(format!(
+            "{} can't be the toggle hotkey's key",
+            key_name(hotkey.key)
+        ));
+    }
     let m = hotkey.modifiers;
     let function_key = matches!(
         hotkey.key,
@@ -179,11 +219,13 @@ pub fn usable(hotkey: Hotkey) -> Result<Hotkey, String> {
     Ok(hotkey)
 }
 
-/// Whether the toggle hotkey can't be used while `held` auto-clicks: they
-/// share a key, so its repeated presses would toggle too. The modifiers don't
-/// matter, because others may be down while `held` is.
+/// Whether the toggle hotkey can't be used while `held` auto-clicks. If they
+/// share a key, its repeated presses would toggle too. If `held` is one of the
+/// toggle's modifiers, Windows sees that modifier up between presses, so the
+/// toggle would work only some of the time. Modifiers held with `held` don't
+/// matter, because others may be down while it is.
 pub fn conflicts(toggle: Hotkey, held: Hotkey) -> bool {
-    toggle.key == held.key
+    toggle.key == held.key || toggle.modifiers.include(held.key)
 }
 
 #[cfg(test)]
@@ -226,10 +268,57 @@ mod tests {
     }
 
     #[test]
+    fn a_key_without_a_listed_name_round_trips_by_its_code() {
+        for code in [0, 20, 186, 255] {
+            let hotkey = Hotkey {
+                modifiers: Modifiers {
+                    shift: true,
+                    ..Modifiers::default()
+                },
+                key: Key::Code(code),
+            };
+            let text = HotkeyText(hotkey).to_string();
+            assert_eq!(text, format!("Shift+Key {code}"));
+            assert_eq!(parse(&text), Ok(hotkey));
+        }
+    }
+
+    #[test]
+    fn a_modifier_key_is_a_key_of_its_own() {
+        let alone = |key| Hotkey {
+            modifiers: Modifiers::default(),
+            key,
+        };
+        assert_eq!(parse("left ctrl"), Ok(alone(Key::LeftCtrl)));
+        for (key, name) in MODIFIER_KEYS {
+            assert_eq!(parse(name), Ok(alone(key)));
+            assert!(usable(alone(key)).is_err(), "{name}");
+        }
+        assert!(parse("Shift+Left Ctrl").is_ok());
+        assert!(parse("Ctrl+Left Ctrl").is_err());
+        assert!(usable(alone(Key::Code(20))).is_err());
+    }
+
+    #[test]
+    fn a_toggle_conflicts_with_its_key_and_its_modifiers_keys() {
+        let held = |key| Hotkey {
+            modifiers: Modifiers::default(),
+            key,
+        };
+        for key in [Key::F8, Key::LeftCtrl, Key::RightCtrl, Key::LeftAlt] {
+            assert!(conflicts(ctrl_alt_f8(), held(key)), "{key:?}");
+        }
+        for key in [Key::F9, Key::LeftShift, Key::Code(20)] {
+            assert!(!conflicts(ctrl_alt_f8(), held(key)), "{key:?}");
+        }
+    }
+
+    #[test]
     fn keys_are_listed_once_each() {
-        for (i, (key, name)) in KEYS.iter().enumerate() {
+        let keys = [&KEYS[..], &MODIFIER_KEYS].concat();
+        for (i, (key, name)) in keys.iter().enumerate() {
             assert!(
-                KEYS[i + 1..].iter().all(|(k, n)| k != key && n != name),
+                keys[i + 1..].iter().all(|(k, n)| k != key && n != name),
                 "{name} is listed twice"
             );
         }
@@ -267,6 +356,9 @@ mod tests {
             "Ctrl+F8+F9",
             "Ctrl+Alt+F25",
             "Ctrl++F8",
+            "Key",
+            "Key 256",
+            "Key x",
         ] {
             assert!(parse(text).is_err(), "{text:?} parsed");
         }

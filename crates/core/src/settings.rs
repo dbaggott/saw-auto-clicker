@@ -254,6 +254,31 @@ pub struct Modifiers {
     pub meta: bool,
 }
 
+impl Modifiers {
+    /// Whether `key` is one of the keys that hold these modifiers down.
+    pub fn include(mut self, key: Key) -> bool {
+        self.flag(key).is_some_and(|on| *on)
+    }
+
+    /// These without the modifier `key` holds down, if it is a modifier key.
+    pub fn without(mut self, key: Key) -> Modifiers {
+        if let Some(on) = self.flag(key) {
+            *on = false;
+        }
+        self
+    }
+
+    fn flag(&mut self, key: Key) -> Option<&mut bool> {
+        match key {
+            Key::LeftCtrl | Key::RightCtrl => Some(&mut self.ctrl),
+            Key::LeftAlt | Key::RightAlt => Some(&mut self.alt),
+            Key::LeftShift | Key::RightShift => Some(&mut self.shift),
+            Key::LeftMeta | Key::RightMeta => Some(&mut self.meta),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Key {
     A,
@@ -323,6 +348,16 @@ pub enum Key {
     Down,
     Left,
     Right,
+    LeftCtrl,
+    RightCtrl,
+    LeftAlt,
+    RightAlt,
+    LeftShift,
+    RightShift,
+    LeftMeta,
+    RightMeta,
+    /// Any other key, by the backend's own code for it.
+    Code(u8),
 }
 
 #[cfg(test)]
@@ -402,6 +437,22 @@ mod tests {
             key: Key::E,
         });
         assert!(key.includes(Button::Key) && !key.includes(Left) && !key.includes(Right));
+    }
+
+    #[test]
+    fn either_key_of_a_modifier_is_included_in_it() {
+        let ctrl = Modifiers {
+            ctrl: true,
+            ..Modifiers::default()
+        };
+        for key in [Key::LeftCtrl, Key::RightCtrl] {
+            assert!(ctrl.include(key));
+            assert_eq!(ctrl.without(key), Modifiers::default());
+        }
+        for key in [Key::LeftShift, Key::E, Key::Code(17)] {
+            assert!(!ctrl.include(key));
+            assert_eq!(ctrl.without(key), ctrl);
+        }
     }
 
     #[test]

@@ -159,76 +159,102 @@ fn win32_combination(hotkey: Hotkey) -> (HOT_KEY_MODIFIERS, VIRTUAL_KEY) {
     (modifiers, virtual_key(hotkey.key))
 }
 
+/// Every [`Key`] but [`Key::Code`], which is its own virtual key.
+const VIRTUAL_KEYS: [(Key, VIRTUAL_KEY); 75] = [
+    (Key::A, VK_A),
+    (Key::B, VK_B),
+    (Key::C, VK_C),
+    (Key::D, VK_D),
+    (Key::E, VK_E),
+    (Key::F, VK_F),
+    (Key::G, VK_G),
+    (Key::H, VK_H),
+    (Key::I, VK_I),
+    (Key::J, VK_J),
+    (Key::K, VK_K),
+    (Key::L, VK_L),
+    (Key::M, VK_M),
+    (Key::N, VK_N),
+    (Key::O, VK_O),
+    (Key::P, VK_P),
+    (Key::Q, VK_Q),
+    (Key::R, VK_R),
+    (Key::S, VK_S),
+    (Key::T, VK_T),
+    (Key::U, VK_U),
+    (Key::V, VK_V),
+    (Key::W, VK_W),
+    (Key::X, VK_X),
+    (Key::Y, VK_Y),
+    (Key::Z, VK_Z),
+    (Key::Digit0, VK_0),
+    (Key::Digit1, VK_1),
+    (Key::Digit2, VK_2),
+    (Key::Digit3, VK_3),
+    (Key::Digit4, VK_4),
+    (Key::Digit5, VK_5),
+    (Key::Digit6, VK_6),
+    (Key::Digit7, VK_7),
+    (Key::Digit8, VK_8),
+    (Key::Digit9, VK_9),
+    (Key::F1, VK_F1),
+    (Key::F2, VK_F2),
+    (Key::F3, VK_F3),
+    (Key::F4, VK_F4),
+    (Key::F5, VK_F5),
+    (Key::F6, VK_F6),
+    (Key::F7, VK_F7),
+    (Key::F8, VK_F8),
+    (Key::F9, VK_F9),
+    (Key::F10, VK_F10),
+    (Key::F11, VK_F11),
+    (Key::F12, VK_F12),
+    (Key::F13, VK_F13),
+    (Key::F14, VK_F14),
+    (Key::F15, VK_F15),
+    (Key::F16, VK_F16),
+    (Key::F17, VK_F17),
+    (Key::F18, VK_F18),
+    (Key::F19, VK_F19),
+    (Key::F20, VK_F20),
+    (Key::F21, VK_F21),
+    (Key::F22, VK_F22),
+    (Key::F23, VK_F23),
+    (Key::F24, VK_F24),
+    (Key::Space, VK_SPACE),
+    (Key::Enter, VK_RETURN),
+    (Key::Tab, VK_TAB),
+    (Key::Up, VK_UP),
+    (Key::Down, VK_DOWN),
+    (Key::Left, VK_LEFT),
+    (Key::Right, VK_RIGHT),
+    (Key::LeftCtrl, VK_LCONTROL),
+    (Key::RightCtrl, VK_RCONTROL),
+    (Key::LeftAlt, VK_LMENU),
+    (Key::RightAlt, VK_RMENU),
+    (Key::LeftShift, VK_LSHIFT),
+    (Key::RightShift, VK_RSHIFT),
+    (Key::LeftMeta, VK_LWIN),
+    (Key::RightMeta, VK_RWIN),
+];
+
 pub(crate) fn virtual_key(key: Key) -> VIRTUAL_KEY {
-    match key {
-        Key::A => VK_A,
-        Key::B => VK_B,
-        Key::C => VK_C,
-        Key::D => VK_D,
-        Key::E => VK_E,
-        Key::F => VK_F,
-        Key::G => VK_G,
-        Key::H => VK_H,
-        Key::I => VK_I,
-        Key::J => VK_J,
-        Key::K => VK_K,
-        Key::L => VK_L,
-        Key::M => VK_M,
-        Key::N => VK_N,
-        Key::O => VK_O,
-        Key::P => VK_P,
-        Key::Q => VK_Q,
-        Key::R => VK_R,
-        Key::S => VK_S,
-        Key::T => VK_T,
-        Key::U => VK_U,
-        Key::V => VK_V,
-        Key::W => VK_W,
-        Key::X => VK_X,
-        Key::Y => VK_Y,
-        Key::Z => VK_Z,
-        Key::Digit0 => VK_0,
-        Key::Digit1 => VK_1,
-        Key::Digit2 => VK_2,
-        Key::Digit3 => VK_3,
-        Key::Digit4 => VK_4,
-        Key::Digit5 => VK_5,
-        Key::Digit6 => VK_6,
-        Key::Digit7 => VK_7,
-        Key::Digit8 => VK_8,
-        Key::Digit9 => VK_9,
-        Key::F1 => VK_F1,
-        Key::F2 => VK_F2,
-        Key::F3 => VK_F3,
-        Key::F4 => VK_F4,
-        Key::F5 => VK_F5,
-        Key::F6 => VK_F6,
-        Key::F7 => VK_F7,
-        Key::F8 => VK_F8,
-        Key::F9 => VK_F9,
-        Key::F10 => VK_F10,
-        Key::F11 => VK_F11,
-        Key::F12 => VK_F12,
-        Key::F13 => VK_F13,
-        Key::F14 => VK_F14,
-        Key::F15 => VK_F15,
-        Key::F16 => VK_F16,
-        Key::F17 => VK_F17,
-        Key::F18 => VK_F18,
-        Key::F19 => VK_F19,
-        Key::F20 => VK_F20,
-        Key::F21 => VK_F21,
-        Key::F22 => VK_F22,
-        Key::F23 => VK_F23,
-        Key::F24 => VK_F24,
-        Key::Space => VK_SPACE,
-        Key::Enter => VK_RETURN,
-        Key::Tab => VK_TAB,
-        Key::Up => VK_UP,
-        Key::Down => VK_DOWN,
-        Key::Left => VK_LEFT,
-        Key::Right => VK_RIGHT,
+    if let Key::Code(code) = key {
+        return VIRTUAL_KEY(code.into());
     }
+    VIRTUAL_KEYS
+        .iter()
+        .find(|(k, _)| *k == key)
+        .map(|(_, vk)| *vk)
+        .expect("VIRTUAL_KEYS lists every other Key")
+}
+
+/// The key [`virtual_key`] gives `code` for.
+pub(crate) fn key_of(code: u8) -> Key {
+    VIRTUAL_KEYS
+        .iter()
+        .find(|(_, vk)| vk.0 == u16::from(code))
+        .map_or(Key::Code(code), |(key, _)| *key)
 }
 
 #[cfg(test)]
@@ -249,6 +275,15 @@ mod tests {
         });
         assert_eq!(modifiers, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT);
         assert_eq!(key, VK_F8);
+    }
+
+    #[test]
+    fn every_virtual_key_round_trips() {
+        for code in 1..=254 {
+            assert_eq!(virtual_key(key_of(code)), VIRTUAL_KEY(code.into()));
+        }
+        assert_eq!(key_of(VK_LCONTROL.0 as u8), Key::LeftCtrl);
+        assert_eq!(key_of(VK_CAPITAL.0 as u8), Key::Code(20));
     }
 
     #[test]

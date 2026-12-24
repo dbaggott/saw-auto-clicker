@@ -17,6 +17,10 @@ const IDLE_REINSTALL_PERIOD: Duration = Duration::from_secs(60);
 /// How long shutdown waits for a final tagged down to echo (D7).
 const QUIT_GRACE: Duration = Duration::from_millis(100);
 
+/// How long after a down is sent a release can still overtake it. Generous:
+/// the overtaking was seen on a CI runner, and its length wasn't measured.
+const REORDER_WINDOW: Duration = Duration::from_millis(20);
+
 /// What the scheduler thread's queue carries.
 #[derive(Debug)]
 pub(crate) enum Input {
@@ -135,6 +139,9 @@ pub(crate) struct Scheduler<B> {
     tracks: [Track; Button::COUNT],
     rng: Rng,
     key_bursting: KeyBursting,
+    /// When the key's last injection went out, if that was a down. It outlives
+    /// the burst, which can end just before the release.
+    key_down_sent: Option<Time>,
     last_reinstall: Time,
     quit_by: Option<Time>,
     on_status: Box<dyn FnMut(Status) + Send>,
@@ -156,6 +163,7 @@ impl<B: Observe + Inject> Scheduler<B> {
             tracks: [const { Track::Idle }; Button::COUNT],
             rng,
             key_bursting,
+            key_down_sent: None,
             last_reinstall: Time::ZERO,
             quit_by: None,
             on_status,
@@ -220,7 +228,19 @@ impl<B: Observe + Inject> Scheduler<B> {
                 };
             }
             (Source::Physical, Direction::Down) => {}
-            (Source::Physical, Direction::Up) => *track = Track::Idle,
+            (Source::Physical, Direction::Up) => {
+                *track = Track::Idle;
+                // Windows can deliver events from different threads in another
+                // order than the gate saw. This thread sent the down, so its
+                // up can only come after that. Not for the mouse, where a
+                // second right up could open a second menu.
+                if event.button == Button::Key
+                    && let Some(sent) = self.key_down_sent.take()
+                    && now <= sent + REORDER_WINDOW
+                {
+                    self.backend.inject(Button::Key, Direction::Up);
+                }
+            }
             (Source::Tagged, direction) => match track {
                 Track::Burst(burst) => burst.echoed(direction, now),
                 Track::Closing { awaiting } if *awaiting == direction => {
@@ -246,6 +266,7 @@ impl<B: Observe + Inject> Scheduler<B> {
                 self.backend.inject(Button::Key, Direction::Up);
             }
             *track = Track::Idle;
+            self.key_down_sent = None;
             self.backend.watch_key(key);
         }
         self.settings = settings;
@@ -395,6 +416,9 @@ impl<B: Observe + Inject> Scheduler<B> {
                     direction,
                     sent: now,
                 });
+                if button == Button::Key {
+                    self.key_down_sent = (direction == Direction::Down).then_some(now);
+                }
                 burst.next = match direction {
                     Direction::Up => Direction::Down,
                     Direction::Down => Direction::Up,

@@ -547,6 +547,8 @@ mod tests {
         for (held, text) in [
             (key(Modifiers::default(), Key::Space), "Space"),
             (key(shift, Key::E), "Shift+E"),
+            (key(Modifiers::default(), Key::LeftCtrl), "Left Ctrl"),
+            (key(Modifiers::default(), Key::Code(186)), "Key 186"),
         ] {
             let d = Settings::default();
             let settings = Settings::new(
@@ -580,19 +582,21 @@ mod tests {
     }
 
     #[test]
-    fn a_hotkey_on_the_held_key_is_dropped_with_a_reason() {
+    fn a_hotkey_that_needs_the_held_key_is_dropped_with_a_reason() {
         let dir = TempDir::new("held-key-conflict");
-        write(
-            &dir.file(),
-            "buttons = \"key\"\nheld_key = \"E\"\nhotkey = \"Ctrl+E\"\n",
-        );
-        let loaded = load(&dir.file());
-        assert_eq!(loaded.settings.hotkey(), None);
-        assert_eq!(
-            loaded.settings.buttons().key(),
-            Some(key(Modifiers::default(), Key::E))
-        );
-        assert!(loaded.problem.unwrap().contains("held_key"));
+        for (held, name) in [(Key::E, "E"), (Key::LeftCtrl, "Left Ctrl")] {
+            write(
+                &dir.file(),
+                &format!("buttons = \"key\"\nheld_key = \"{name}\"\nhotkey = \"Ctrl+E\"\n"),
+            );
+            let loaded = load(&dir.file());
+            assert_eq!(loaded.settings.hotkey(), None);
+            assert_eq!(
+                loaded.settings.buttons().key(),
+                Some(key(Modifiers::default(), held))
+            );
+            assert!(loaded.problem.unwrap().contains("held_key"));
+        }
     }
 
     #[test]

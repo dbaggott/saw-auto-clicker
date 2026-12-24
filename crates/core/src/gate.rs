@@ -73,6 +73,12 @@ struct GateState {
     delivered: Delivered,
     /// Whether the physical button has been released since its last press.
     released: bool,
+    /// Whether the last event that passed was an injected down.
+    injected_down: bool,
+    /// Whether the key's physical up passed straight after an injected down,
+    /// so applications may get the two in the other order. One more injected
+    /// up then passes, to be the last thing they get.
+    unsettled: bool,
 }
 
 /// Where every button starts. Released, so a tagged event can never pass
@@ -80,6 +86,8 @@ struct GateState {
 const RELEASED: GateState = GateState {
     delivered: Delivered::Unknown,
     released: true,
+    injected_down: false,
+    unsettled: false,
 };
 
 /// The button gate (D7): decides, for every button event the backend observes,
@@ -133,6 +141,7 @@ impl ButtonGate {
                 Verdict::Suppress
             } else {
                 state.delivered = Delivered::Down;
+                state.injected_down = false;
                 Verdict::Pass
             };
         }
@@ -140,10 +149,14 @@ impl ButtonGate {
             (Source::Physical, Direction::Down) => {
                 state.released = false;
                 state.delivered = Delivered::Down;
+                state.injected_down = false;
+                state.unsettled = false;
                 Verdict::Pass
             }
             (Source::Physical, Direction::Up) => {
                 state.released = true;
+                state.unsettled = event.button == Button::Key && state.injected_down;
+                state.injected_down = false;
                 if state.delivered == Delivered::Up {
                     Verdict::Suppress
                 } else {
@@ -153,8 +166,13 @@ impl ButtonGate {
             }
             (Source::Tagged, _) => {
                 if state.released {
-                    Verdict::Suppress
+                    if event.direction == Direction::Up && std::mem::take(&mut state.unsettled) {
+                        Verdict::Pass
+                    } else {
+                        Verdict::Suppress
+                    }
                 } else {
+                    state.injected_down = event.direction == Direction::Down;
                     state.delivered = match event.direction {
                         Direction::Down => Delivered::Down,
                         Direction::Up => Delivered::Up,
@@ -328,6 +346,28 @@ mod tests {
             direction,
             source,
         }
+    }
+
+    #[test]
+    fn one_injected_up_of_a_key_passes_after_a_release_that_followed_an_injected_down() {
+        let events = [
+            (Down, Physical),
+            (Up, Tagged),
+            (Down, Tagged),
+            (Up, Physical),
+            (Down, Tagged),
+            (Up, Tagged),
+            (Up, Tagged),
+        ];
+        let (mut gate, _rx) = gate();
+        assert_eq!(
+            events.map(|(d, s)| gate.observe(key(d, s))),
+            [Pass, Pass, Pass, Pass, Suppress, Pass, Suppress]
+        );
+        assert_eq!(
+            run(&events),
+            [Pass, Pass, Pass, Pass, Suppress, Suppress, Suppress]
+        );
     }
 
     #[test]

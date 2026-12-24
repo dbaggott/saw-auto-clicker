@@ -8,11 +8,12 @@ use std::time::Duration;
 use eframe::egui;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use saw_core::{Apps, BUTTERFLY_CPS, CPS_RANGE, ClickButtons, Hotkey, Key, Modifiers};
+use saw_windows::{KeyCapture, key_label};
 use windows::Win32::Foundation::HWND;
 
 use crate::flight::ScreenRect;
 use crate::form::{self, Draft};
-use crate::hotkey_text::{self, KEYS, key_name};
+use crate::hotkey_text::{self, HotkeyText, KEYS, key_name};
 use crate::icon;
 use crate::status::hotkey_missing;
 use crate::win::app::{App, Next};
@@ -44,9 +45,12 @@ const DELAY_HELP: &str =
     "The amount of time you must hold down a click or key before auto-clicking starts.";
 const JITTER_HELP: &str = "Adds natural variation to the click rate.";
 const CLICKS_HELP: &str = "What auto-clicks when held down: mouse buttons, or a key.";
-const HELD_KEY_HELP: &str = "The key that is pressed repeatedly while you hold it down. With Ctrl, \
-Alt, Shift or Win selected, hold those down first.";
-const KEY_IN_USE_BY_HOTKEY: &str = "The toggle hotkey uses this key.";
+const HELD_KEY_HELP: &str = "The key that is pressed repeatedly while you hold it down. Click it, \
+then press the key you want. With Ctrl, Alt, Shift or Win selected, hold those down first.";
+const PRESS_A_KEY: &str = "Press a key…";
+/// How soon the key pressed shows.
+const CAPTURE_POLL: Duration = Duration::from_millis(30);
+const MODIFIER_IS_HELD_KEY: &str = "This is already the key to hold.";
 const KEY_IN_USE_BY_CLICKS: &str = "This key auto-clicks when held down.";
 /// The key offered first when a key is chosen to auto-click.
 const FIRST_HELD_KEY: Hotkey = Hotkey {
@@ -135,6 +139,8 @@ pub fn show(app: &mut App, close_after_frames: Option<u32>) -> Result<Closed, St
                 hotkey_edited: None,
                 modifiers,
                 held_key,
+                capture: None,
+                held_key_refused: None,
                 enable_on_startup,
                 hotkey_unusable: None,
                 flap_started: None,
@@ -210,6 +216,10 @@ struct Window<'a> {
     modifiers: Modifiers,
     /// The key that auto-clicks, kept while the mouse does instead.
     held_key: Hotkey,
+    /// Waiting for the user to press the key to hold.
+    capture: Option<KeyCapture>,
+    /// Why the key last pressed can't be the key to hold.
+    held_key_refused: Option<String>,
     enable_on_startup: bool,
     /// Why the hotkey the controls show can't be used, while the one before
     /// it stays in effect.
@@ -329,7 +339,7 @@ impl Window<'_> {
             // The hotkey still registered counts too: the one the controls
             // show may be waiting to settle, or refused.
             let hotkeys = [d.hotkey, self.app.settings.hotkey()];
-            let taken = |key| {
+            let conflicting = |key| {
                 let held = Hotkey {
                     modifiers: Modifiers::default(),
                     key,
@@ -337,7 +347,7 @@ impl Window<'_> {
                 hotkeys
                     .into_iter()
                     .flatten()
-                    .any(|toggle| hotkey_text::conflicts(toggle, held))
+                    .find(|&toggle| hotkey_text::conflicts(toggle, held))
             };
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
@@ -358,25 +368,47 @@ impl Window<'_> {
             });
             ui.end_row();
             if d.buttons.key().is_some() {
-                if taken(self.held_key.key)
+                if conflicting(self.held_key.key).is_some()
                     && let Some((free, _)) = KEYS
                         .into_iter()
-                        .find(|&(key, _)| key != self.held_key.key && !taken(key))
+                        .find(|&(key, _)| conflicting(key).is_none())
                 {
                     self.held_key.key = free;
                 }
                 setting(ui, "Key to hold", HELD_KEY_HELP);
                 ui.horizontal(|ui| {
-                    modifier_buttons(ui, &mut self.held_key.modifiers);
-                    egui::ComboBox::from_id_salt("held key")
-                        .width(KEY_LIST_WIDTH)
-                        .selected_text(key_name(self.held_key.key))
-                        .show_ui(ui, |ui| {
-                            key_choices(ui, &mut self.held_key.key, taken, KEY_IN_USE_BY_HOTKEY);
+                    let held = &mut self.held_key;
+                    modifier_buttons(
+                        ui,
+                        &mut held.modifiers,
+                        Some(held.key),
+                        MODIFIER_IS_HELD_KEY,
+                    );
+                    if let Some(pressed) = key_to_hold(ui, held.key, &mut self.capture) {
+                        self.held_key_refused = conflicting(pressed).map(|toggle| {
+                            format!(
+                                "{} can't be the key to hold, because the toggle hotkey {} uses \
+                                 it. Change the toggle hotkey first.",
+                                held_key_name(pressed),
+                                HotkeyText(toggle)
+                            )
                         });
+                        if self.held_key_refused.is_none() {
+                            *held = Hotkey {
+                                modifiers: held.modifiers.without(pressed),
+                                key: pressed,
+                            };
+                        }
+                    }
+                    if self.capture.is_some() {
+                        self.held_key_refused = None;
+                    }
                 });
                 ui.end_row();
                 d.buttons = ClickButtons::Key(self.held_key);
+            } else {
+                self.capture = None;
+                self.held_key_refused = None;
             }
         });
         ui.add_space(4.0);
@@ -408,28 +440,35 @@ impl Window<'_> {
             let before = d.hotkey;
             ui.horizontal(|ui| {
                 let mut key: Option<Key> = d.hotkey.map(|h| h.key);
-                let m = &mut self.modifiers;
+                let mut m = self.modifiers;
+                let held = d.buttons.key().map(|held| held.key);
+                // A newly chosen key can't start with the key to hold, and
+                // Shift in its place keeps clear of shortcuts like Alt+F4.
+                if let (None, Some(held)) = (key, held)
+                    && m.include(held)
+                {
+                    m.shift = true;
+                    m = m.without(held);
+                }
                 ui.add_enabled_ui(key.is_some(), |ui| {
-                    modifier_buttons(ui, m);
+                    modifier_buttons(ui, &mut m, held, KEY_IN_USE_BY_CLICKS);
                 });
                 egui::ComboBox::from_id_salt("key")
                     .width(KEY_LIST_WIDTH)
-                    .selected_text(key.map_or("None", key_name))
+                    .selected_text(key.map_or("None".into(), key_name))
                     .show_ui(ui, |ui| {
                         ui.selectable_value(&mut key, None, "None");
-                        key_choices(
-                            ui,
-                            &mut key,
-                            |key| {
-                                let toggle = Hotkey { modifiers: *m, key };
-                                d.buttons
-                                    .key()
-                                    .is_some_and(|held| hotkey_text::conflicts(toggle, held))
-                            },
-                            KEY_IN_USE_BY_CLICKS,
-                        );
+                        key_choices(ui, &mut key, |key| {
+                            let toggle = Hotkey { modifiers: m, key };
+                            d.buttons
+                                .key()
+                                .is_some_and(|held| hotkey_text::conflicts(toggle, held))
+                        });
                     });
-                d.hotkey = key.map(|key| Hotkey { modifiers: *m, key });
+                d.hotkey = key.map(|key| Hotkey { modifiers: m, key });
+                if key.is_some() {
+                    self.modifiers = m;
+                }
             });
             if d.hotkey != before {
                 self.hotkey_edited = Some(ui.input(|i| i.time));
@@ -446,6 +485,9 @@ impl Window<'_> {
         let warning = ui.visuals().warn_fg_color;
         if self.draft.apps.is_empty() {
             notice(ui, warning, NO_APPS_NOTICE);
+        }
+        if let Some(problem) = &self.held_key_refused {
+            notice(ui, error, problem);
         }
         if let Some(problem) = &self.hotkey_unusable {
             notice(ui, error, problem);
@@ -528,35 +570,76 @@ impl Window<'_> {
     }
 }
 
-/// Ctrl, Alt, Shift and Win, each switched on and off by a click.
-fn modifier_buttons(ui: &mut egui::Ui, m: &mut Modifiers) {
+/// Ctrl, Alt, Shift and Win, each switched on and off by a click. The one that
+/// `taken` holds down can't be, and says `why`.
+fn modifier_buttons(ui: &mut egui::Ui, m: &mut Modifiers, taken: Option<Key>, why: &str) {
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         ui.spacing_mut().button_padding.x = 8.0;
-        for (on, name) in [
-            (&mut m.ctrl, "Ctrl"),
-            (&mut m.alt, "Alt"),
-            (&mut m.shift, "Shift"),
-            (&mut m.meta, "Win"),
+        for (on, name, keys) in [
+            (&mut m.ctrl, "Ctrl", [Key::LeftCtrl, Key::RightCtrl]),
+            (&mut m.alt, "Alt", [Key::LeftAlt, Key::RightAlt]),
+            (&mut m.shift, "Shift", [Key::LeftShift, Key::RightShift]),
+            (&mut m.meta, "Win", [Key::LeftMeta, Key::RightMeta]),
         ] {
-            if ui.add(egui::Button::new(name).selected(*on)).clicked() {
+            let free = !taken.is_some_and(|key| keys.contains(&key));
+            let button = egui::Button::new(name).selected(*on);
+            let button = ui.add_enabled(free, button).on_disabled_hover_text(why);
+            if button.clicked() {
                 *on = !*on;
             }
         }
     });
 }
 
-/// A dropdown's list of keys. Those `taken` can't be chosen, and say `why`.
-fn key_choices<K: From<Key> + PartialEq>(
-    ui: &mut egui::Ui,
-    chosen: &mut K,
-    taken: impl Fn(Key) -> bool,
-    why: &str,
-) {
+/// The key to hold as a button: clicked, it waits for a key and returns the
+/// one pressed. Clicking again or anywhere else, or leaving the window, stops
+/// waiting.
+fn key_to_hold(ui: &mut egui::Ui, key: Key, capture: &mut Option<KeyCapture>) -> Option<Key> {
+    let pressed = capture.as_ref().and_then(KeyCapture::pressed);
+    if pressed.is_some() || !ui.input(|i| i.focused) {
+        *capture = None;
+    }
+    let waiting = capture.is_some();
+    let text = if waiting {
+        PRESS_A_KEY.to_string()
+    } else {
+        held_key_name(key)
+    };
+    let button = ui.add(
+        egui::Button::new(text)
+            .selected(waiting)
+            .min_size(egui::vec2(KEY_LIST_WIDTH, 0.0)),
+    );
+    if button.clicked() {
+        *capture = (!waiting).then(KeyCapture::start);
+    } else if button.clicked_elsewhere() {
+        *capture = None;
+    }
+    if capture.is_some() {
+        // With the focus, Space or Enter would click the button too.
+        button.surrender_focus();
+        ui.ctx().request_repaint_after(CAPTURE_POLL);
+    }
+    pressed
+}
+
+/// As the user's keyboard layout names it, where the app has no name for it.
+fn held_key_name(key: Key) -> String {
+    let label = match key {
+        Key::Code(code) => key_label(code),
+        _ => None,
+    };
+    label.unwrap_or_else(|| key_name(key).into_owned())
+}
+
+/// The toggle hotkey's list of keys. Those `taken` can't be chosen, and say
+/// why.
+fn key_choices(ui: &mut egui::Ui, chosen: &mut Option<Key>, taken: impl Fn(Key) -> bool) {
     for (key, name) in KEYS {
         ui.add_enabled_ui(!taken(key), |ui| {
-            ui.selectable_value(chosen, key.into(), name)
-                .on_disabled_hover_text(why);
+            ui.selectable_value(chosen, Some(key), name)
+                .on_disabled_hover_text(KEY_IN_USE_BY_CLICKS);
         });
     }
 }
