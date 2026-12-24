@@ -77,7 +77,6 @@ struct Burst {
     /// The injection that has not yet echoed through the gate. While it is
     /// set, nothing else is injected for this button (D8's lockstep).
     in_flight: Option<InFlight>,
-    last_sent: Option<InFlight>,
     liveness_timeout: Duration,
 }
 
@@ -103,20 +102,12 @@ impl Burst {
             cycle,
             next: Direction::Up,
             in_flight: None,
-            last_sent: None,
             liveness_timeout: MIN_LIVENESS_TIMEOUT.max(interval * 2),
         }
     }
 
     fn liveness_expiry(&self) -> Option<Time> {
         self.in_flight.map(|f| f.sent + self.liveness_timeout)
-    }
-
-    /// Whether a down went out so shortly before a release seen at `now` that
-    /// applications may get it after the release.
-    fn down_may_follow_release(&self, now: Time) -> bool {
-        self.last_sent
-            .is_some_and(|s| s.direction == Direction::Down && now <= s.sent + REORDER_WINDOW)
     }
 
     fn echoed(&mut self, direction: Direction, now: Time) {
@@ -148,6 +139,9 @@ pub(crate) struct Scheduler<B> {
     tracks: [Track; Button::COUNT],
     rng: Rng,
     key_bursting: KeyBursting,
+    /// When the key's last injection went out, if that was a down. It outlives
+    /// the burst, which can end just before the release.
+    key_down_sent: Option<Time>,
     last_reinstall: Time,
     quit_by: Option<Time>,
     on_status: Box<dyn FnMut(Status) + Send>,
@@ -169,6 +163,7 @@ impl<B: Observe + Inject> Scheduler<B> {
             tracks: [const { Track::Idle }; Button::COUNT],
             rng,
             key_bursting,
+            key_down_sent: None,
             last_reinstall: Time::ZERO,
             quit_by: None,
             on_status,
@@ -234,13 +229,17 @@ impl<B: Observe + Inject> Scheduler<B> {
             }
             (Source::Physical, Direction::Down) => {}
             (Source::Physical, Direction::Up) => {
-                // Windows delivers events from different threads in either
-                // order, whatever order the gate saw them in. This thread sent
-                // the down, so an up from it can only come after that.
-                if matches!(track, Track::Burst(b) if b.down_may_follow_release(now)) {
-                    self.backend.inject(event.button, Direction::Up);
-                }
                 *track = Track::Idle;
+                // Windows can deliver events from different threads in another
+                // order than the gate saw. This thread sent the down, so its
+                // up can only come after that. Not for the mouse, where a
+                // second right up could open a second menu.
+                if event.button == Button::Key
+                    && let Some(sent) = self.key_down_sent.take()
+                    && now <= sent + REORDER_WINDOW
+                {
+                    self.backend.inject(Button::Key, Direction::Up);
+                }
             }
             (Source::Tagged, direction) => match track {
                 Track::Burst(burst) => burst.echoed(direction, now),
@@ -267,6 +266,7 @@ impl<B: Observe + Inject> Scheduler<B> {
                 self.backend.inject(Button::Key, Direction::Up);
             }
             *track = Track::Idle;
+            self.key_down_sent = None;
             self.backend.watch_key(key);
         }
         self.settings = settings;
@@ -412,11 +412,13 @@ impl<B: Observe + Inject> Scheduler<B> {
                 }
                 let direction = burst.next;
                 self.backend.inject(button, direction);
-                burst.last_sent = Some(InFlight {
+                burst.in_flight = Some(InFlight {
                     direction,
                     sent: now,
                 });
-                burst.in_flight = burst.last_sent;
+                if button == Button::Key {
+                    self.key_down_sent = (direction == Direction::Down).then_some(now);
+                }
                 burst.next = match direction {
                     Direction::Up => Direction::Down,
                     Direction::Down => Direction::Up,

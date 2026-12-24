@@ -75,9 +75,9 @@ struct GateState {
     released: bool,
     /// Whether the last event that passed was an injected down.
     injected_down: bool,
-    /// Whether the physical up passed straight after an injected down, so
-    /// applications may get the two in the other order. One more injected up
-    /// then passes, to be the last thing they get.
+    /// Whether the key's physical up passed straight after an injected down,
+    /// so applications may get the two in the other order. One more injected
+    /// up then passes, to be the last thing they get.
     unsettled: bool,
 }
 
@@ -155,7 +155,8 @@ impl ButtonGate {
             }
             (Source::Physical, Direction::Up) => {
                 state.released = true;
-                state.unsettled = std::mem::take(&mut state.injected_down);
+                state.unsettled = event.button == Button::Key && state.injected_down;
+                state.injected_down = false;
                 if state.delivered == Delivered::Up {
                     Verdict::Suppress
                 } else {
@@ -314,22 +315,6 @@ mod tests {
     }
 
     #[test]
-    fn one_injected_up_passes_after_a_release_that_followed_an_injected_down() {
-        assert_eq!(
-            run(&[
-                (Down, Physical),
-                (Up, Tagged),
-                (Down, Tagged),
-                (Up, Physical),
-                (Down, Tagged),
-                (Up, Tagged),
-                (Up, Tagged)
-            ]),
-            [Pass, Pass, Pass, Pass, Suppress, Pass, Suppress]
-        );
-    }
-
-    #[test]
     fn tag_before_any_press_is_suppressed() {
         assert_eq!(run(&[(Up, Tagged)]), [Suppress]);
     }
@@ -361,6 +346,28 @@ mod tests {
             direction,
             source,
         }
+    }
+
+    #[test]
+    fn one_injected_up_of_a_key_passes_after_a_release_that_followed_an_injected_down() {
+        let events = [
+            (Down, Physical),
+            (Up, Tagged),
+            (Down, Tagged),
+            (Up, Physical),
+            (Down, Tagged),
+            (Up, Tagged),
+            (Up, Tagged),
+        ];
+        let (mut gate, _rx) = gate();
+        assert_eq!(
+            events.map(|(d, s)| gate.observe(key(d, s))),
+            [Pass, Pass, Pass, Pass, Suppress, Pass, Suppress]
+        );
+        assert_eq!(
+            run(&events),
+            [Pass, Pass, Pass, Pass, Suppress, Suppress, Suppress]
+        );
     }
 
     #[test]

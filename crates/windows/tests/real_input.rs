@@ -422,6 +422,17 @@ fn holding(held: Hotkey) -> Clicker {
     clicker
 }
 
+/// Each press is released, the last one included. A second release in a row is
+/// allowed: the app adds one when its last press may overtake the user's.
+fn assert_ends_released(received: &[Direction], what: &str) {
+    let down = Direction::Down;
+    assert!(
+        received.windows(2).all(|w| w != [down, down]),
+        "{what}: {received:?}"
+    );
+    assert_eq!(received.last(), Some(&Direction::Up), "{what}");
+}
+
 #[test]
 fn a_held_key_auto_presses_in_the_foreground_window_despite_its_repeats() {
     let _desktop = desktop();
@@ -444,11 +455,7 @@ fn a_held_key_auto_presses_in_the_foreground_window_despite_its_repeats() {
         let presses = received.iter().filter(|d| **d == Direction::Down).count();
         eprintln!("{how}: {presses} presses in about 800 ms at 100 CPS");
         assert!(presses >= 20, "{how}: {received:?}");
-        assert!(
-            received.windows(2).all(|w| w[0] != w[1]),
-            "{how}: {received:?}"
-        );
-        assert_eq!(received.last(), Some(&Direction::Up), "{how}");
+        assert_ends_released(&received, how);
     }
 }
 
@@ -496,6 +503,8 @@ fn any_key_alone_auto_presses_exactly_as_it_was_pressed() {
                     == (pressed.key, pressed.scan, pressed.extended)),
                 "{what}"
             );
+            let directions: Vec<_> = events.iter().map(|k| k.direction).collect();
+            assert_ends_released(&directions, &what);
         }
     }
 }
