@@ -7,6 +7,10 @@ jobs:
   try:
     runs-on: windows-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install
@@ -16,5 +20,5 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: tmp-shots
+          name: tmp-shots-${{ matrix.n }}
           path: shots

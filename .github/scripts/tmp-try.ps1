@@ -46,7 +46,7 @@ function Click($x, $y) {
 }
 function ClickKey { Click 660 458 }
 function Press($vk, $scan, $ext) {
-  [U]::keybd_event($vk, $scan, $ext, [UIntPtr]::Zero); Start-Sleep -Milliseconds 80
+  [U]::keybd_event($vk, $scan, $ext, [UIntPtr]::Zero); Start-Sleep -Milliseconds 40
   [U]::keybd_event($vk, $scan, $ext + 2, [UIntPtr]::Zero); Start-Sleep -Milliseconds 500
 }
 function Saved($line, $what) {
