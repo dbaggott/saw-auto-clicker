@@ -68,6 +68,7 @@ foreach ($k in @(
   Saved "held_key = `"$($k[0])`"" $k[0]
   Shot "4-$($k[0])"
 }
+Press 0x1B 0x01 0; Start-Sleep 1
 Stop-App
 
 Start-App $base
